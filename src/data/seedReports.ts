@@ -1,0 +1,112 @@
+import type { Report } from '../App';
+
+const hrs = (h: number) => new Date(Date.now() - h * 3600 * 1000);
+
+export const seedReports: Report[] = [
+  {
+    id: '1',
+    title: 'Giant pothole under the Silk Board flyover',
+    description: 'Crater-sized pothole on the service road near Silk Board junction. Two-wheelers swerve into the main lane to avoid it — accident waiting to happen.',
+    imageUrl: '/images/road-1.svg',
+    media: [
+      { id: '1-1', type: 'image', url: '/images/road-1.svg' },
+      { id: '1-2', type: 'image', url: '/images/road-2.svg' },
+      { id: '1-3', type: 'video', url: '/images/road-2.svg', thumbnail: '/images/road-2.svg' },
+    ],
+    district: 'Bengaluru', ward: 'Silk Board Junction', street: 'Hosur Road',
+    coordinates: { lat: 12.9174, lng: 77.6229 }, distance: 0, timestamp: hrs(2),
+    aiTag: 'Road Infrastructure', aiConfidence: 94, status: 'pending', upvotes: 182,
+    comments: [
+      { id: '1', text: 'Lost 40 minutes here this morning because of this one pothole.', timestamp: new Date(), author: 'Karthik N' },
+      { id: '2', text: 'Bike skidded here yesterday. Please barricade it at least.', timestamp: new Date(), author: 'Divya Rao' },
+    ],
+    severity: 9, type: 'road', hasUserUpvoted: false, priority: 'high',
+  },
+  {
+    id: '2',
+    title: 'Garbage overflowing near KR Market',
+    description: 'Bins have not been cleared for 3 days near the flower market entrance. Stray dogs and crows are spreading it onto the road.',
+    imageUrl: '/images/garbage-1.svg',
+    media: [
+      { id: '2-1', type: 'image', url: '/images/garbage-1.svg' },
+      { id: '2-2', type: 'image', url: '/images/garbage-2.svg' },
+    ],
+    district: 'Bengaluru', ward: 'Majestic / KR Market', street: 'Kalasipalyam Main Road',
+    coordinates: { lat: 12.9634, lng: 77.5755 }, distance: 0, timestamp: hrs(4),
+    aiTag: 'Waste Management', aiConfidence: 91, status: 'submitted', upvotes: 64,
+    comments: [
+      { id: '3', text: 'Wet waste and dry waste all mixed. Compactor has not come since Sunday.', timestamp: new Date(), author: 'Shabana K' },
+    ],
+    severity: 7, type: 'garbage', hasUserUpvoted: false, priority: 'medium',
+  },
+  {
+    id: '3',
+    title: 'Street light dead on 100 Feet Road',
+    description: 'Three consecutive lamp posts are off after the Metro pillar. Footpath is pitch dark after 7 PM, women avoid walking here.',
+    imageUrl: '/images/light-1.svg',
+    media: [
+      { id: '3-1', type: 'image', url: '/images/light-1.svg' },
+      { id: '3-2', type: 'image', url: '/images/light-2.svg' },
+    ],
+    district: 'Bengaluru', ward: 'Indiranagar', street: '100 Feet Road',
+    coordinates: { lat: 12.9784, lng: 77.6408 }, distance: 0, timestamp: hrs(9),
+    aiTag: 'Street Lighting', aiConfidence: 96, status: 'resolved', upvotes: 41,
+    comments: [{ id: '4', text: 'BESCOM crew replaced the fittings last night. Thanks!', timestamp: new Date(), author: 'Arjun M' }],
+    severity: 6, type: 'streetlight', hasUserUpvoted: false, priority: 'low',
+  },
+  {
+    id: '4',
+    title: 'No Cauvery water for 3 days',
+    description: 'Entire lane has had no supply since Sunday. Residents are paying for tankers. BWSSB helpline keeps saying "being looked at".',
+    imageUrl: '/images/water-1.svg',
+    media: [
+      { id: '4-1', type: 'image', url: '/images/water-1.svg' },
+      { id: '4-2', type: 'image', url: '/images/water-2.svg' },
+    ],
+    district: 'Bengaluru', ward: 'HSR Layout', street: 'Sector 2, 27th Main',
+    coordinates: { lat: 12.9116, lng: 77.6474 }, distance: 0, timestamp: hrs(12),
+    aiTag: 'Water Supply', aiConfidence: 89, status: 'submitted', upvotes: 96,
+    comments: [
+      { id: '5', text: 'Same here in Sector 3. Tanker rates have doubled.', timestamp: new Date(), author: 'Meena Iyer' },
+      { id: '6', text: 'BWSSB says pipeline valve repair is underway.', timestamp: new Date(), author: 'Ravi Shetty' },
+    ],
+    severity: 10, type: 'water', hasUserUpvoted: true, priority: 'high',
+  },
+  {
+    id: '5',
+    title: 'Waterlogging at Bellandur after every rain',
+    description: 'Stormwater drain is choked with plastic and silt. 20 minutes of rain turns the service road into a river.',
+    imageUrl: '/images/drain-1.svg',
+    media: [
+      { id: '5-1', type: 'image', url: '/images/drain-1.svg' },
+      { id: '5-2', type: 'image', url: '/images/drain-2.svg' },
+    ],
+    district: 'Bengaluru', ward: 'Bellandur', street: 'Outer Ring Road',
+    coordinates: { lat: 12.9304, lng: 77.6784 }, distance: 0, timestamp: hrs(6),
+    aiTag: 'Drainage System', aiConfidence: 87, status: 'pending', upvotes: 138,
+    comments: [{ id: '7', text: 'Every monsoon, same story. Needs a proper desilting drive.', timestamp: new Date(), author: 'Sneha P' }],
+    severity: 8, type: 'drainage', hasUserUpvoted: false, priority: 'high',
+  },
+  {
+    id: '6',
+    title: 'Broken footpath slabs on Jayanagar 4th Block',
+    description: 'Footpath slabs near the complex are cracked and sticking out. Senior citizens have tripped here more than once.',
+    imageUrl: '/images/road-2.svg',
+    media: [{ id: '6-1', type: 'image', url: '/images/road-2.svg' }],
+    district: 'Bengaluru', ward: 'Jayanagar', street: '11th Main Road',
+    coordinates: { lat: 12.925, lng: 77.5938 }, distance: 0, timestamp: hrs(20),
+    aiTag: 'Road Infrastructure', aiConfidence: 90, status: 'acknowledged', upvotes: 27,
+    comments: [], severity: 5, type: 'road', hasUserUpvoted: false, priority: 'medium',
+  },
+  {
+    id: '7',
+    title: 'Dead street lamps near Hebbal flyover loop',
+    description: 'Whole stretch under the flyover loop is dark. Needs urgent attention for night commuters.',
+    imageUrl: '/images/light-2.svg',
+    media: [{ id: '7-1', type: 'image', url: '/images/light-2.svg' }],
+    district: 'Bengaluru', ward: 'Hebbal', street: 'Bellary Road',
+    coordinates: { lat: 13.0358, lng: 77.597 }, distance: 0, timestamp: hrs(30),
+    aiTag: 'Street Lighting', aiConfidence: 93, status: 'pending', upvotes: 52,
+    comments: [], severity: 6, type: 'streetlight', hasUserUpvoted: false, priority: 'medium',
+  },
+];

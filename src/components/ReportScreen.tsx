@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { Camera, MapPin, Clock, Mic, X, Brain, AlertTriangle } from 'lucide-react';
+import React, { useRef, useState, useEffect } from 'react';
+import { Camera, MapPin, Clock, Mic, X, Brain, AlertTriangle, Upload } from 'lucide-react';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
 import { Textarea } from './ui/textarea';
@@ -12,6 +12,7 @@ import { translations } from './translations';
 import { ImageWithFallback } from './figma/ImageWithFallback';
 import { analyzeImage, AIAnalysisResult } from '../utils/aiClassification';
 import { VoiceRecorder } from './VoiceRecorder';
+import { toast } from 'sonner';
 
 interface ReportScreenProps {
   user: User;
@@ -30,6 +31,8 @@ const issueTypes = [
 
 export function ReportScreen({ user, onSubmit, onCancel }: ReportScreenProps) {
   const [capturedPhoto, setCapturedPhoto] = useState<string>('');
+  const cameraInputRef = useRef<HTMLInputElement>(null);
+  const uploadInputRef = useRef<HTMLInputElement>(null);
   const [issueType, setIssueType] = useState<string>('');
   const [severity, setSeverity] = useState<number[]>([5]);
   const [description, setDescription] = useState<string>('');
@@ -58,18 +61,31 @@ export function ReportScreen({ user, onSubmit, onCancel }: ReportScreenProps) {
     }
   }, [capturedPhoto, description, user]);
 
-  // Simulate camera capture
-  const handleCameraCapture = () => {
-    // Simulate photo capture with a sample image
-    const photoUrls = [
-      '/images/road-1.svg',
-      '/images/garbage-1.svg',
-      '/images/light-1.svg',
-      '/images/water-1.svg',
-      '/images/drain-1.svg'
-    ];
-    const randomPhoto = photoUrls[Math.floor(Math.random() * photoUrls.length)];
-    setCapturedPhoto(randomPhoto);
+  const handleImageSelected = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = '';
+
+    if (!file) {
+      return;
+    }
+
+    if (!file.type.startsWith('image/')) {
+      toast.error('Please select an image file.');
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setCapturedPhoto(reader.result);
+      } else {
+        toast.error('Could not read the selected image. Please try another file.');
+      }
+    };
+    reader.onerror = () => {
+      toast.error('Could not read the selected image. Please try another file.');
+    };
+    reader.readAsDataURL(file);
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -131,18 +147,31 @@ export function ReportScreen({ user, onSubmit, onCancel }: ReportScreenProps) {
       </div>
 
       <form onSubmit={handleSubmit} className="p-4 space-y-6">
-        {/* Camera Section */}
+        {/* Photo Section */}
         <div>
           <label className="block text-sm mb-2">{t.capturePhoto} *</label>
+          <input
+            ref={cameraInputRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            className="hidden"
+            onChange={handleImageSelected}
+          />
+          <input
+            ref={uploadInputRef}
+            type="file"
+            accept="image/*"
+            className="hidden"
+            onChange={handleImageSelected}
+          />
           <div className="relative">
             {!capturedPhoto ? (
               <motion.div
-                className="aspect-video bg-gray-100 rounded-lg border-2 border-dashed border-gray-300 flex flex-col items-center justify-center cursor-pointer hover:bg-gray-50"
-                onClick={handleCameraCapture}
-                whileTap={{ scale: 0.98 }}
+                className="aspect-video bg-gray-100 rounded-lg border-2 border-dashed border-gray-300 flex flex-col items-center justify-center"
               >
                 <Camera className="w-12 h-12 text-gray-400 mb-2" />
-                <p className="text-sm text-gray-500">{t.capturePhoto}</p>
+                <p className="text-sm text-gray-500">{t.capturePhoto} {t.uploadPhoto}</p>
               </motion.div>
             ) : (
               <div className="relative aspect-video">
@@ -162,6 +191,26 @@ export function ReportScreen({ user, onSubmit, onCancel }: ReportScreenProps) {
                 </Button>
               </div>
             )}
+          </div>
+          <div className="flex gap-2 mt-3">
+            <Button
+              type="button"
+              variant="outline"
+              className="flex-1"
+              onClick={() => cameraInputRef.current?.click()}
+            >
+              <Camera className="w-4 h-4 mr-2" />
+              {t.capturePhoto}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              className="flex-1"
+              onClick={() => uploadInputRef.current?.click()}
+            >
+              <Upload className="w-4 h-4 mr-2" />
+              {t.uploadPhoto}
+            </Button>
           </div>
         </div>
 

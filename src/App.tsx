@@ -21,10 +21,13 @@ import {
   AuthUser,
   createReport,
   getCurrentUser,
+  getUserPreferences,
   listReports,
   logoutUser,
+  saveUserPreferences,
   toggleReportUpvote,
 } from './utils/api';
+import type { UserPreferences } from './utils/api';
 
 export interface Report {
   id: string;
@@ -122,6 +125,22 @@ export default function App() {
         if (isActive) {
           setAuthUser(currentUser);
         }
+        if (currentUser) {
+          try {
+            const preferences = await getUserPreferences();
+            if (preferences && isActive) {
+              setUser(prev => ({ ...prev, ...preferences }));
+              setHasCompletedOnboarding(true);
+              setCurrentScreen('home');
+            }
+          } catch (error) {
+            if (isActive) {
+              toast.error('Could not load your saved preferences.', {
+                description: error instanceof Error ? error.message : 'Please try again.',
+              });
+            }
+          }
+        }
       } catch (error) {
         if (isActive) {
           toast.error('Could not restore your sign-in.', {
@@ -164,13 +183,24 @@ export default function App() {
   };
 
   const handleCompleteOnboarding = (selectedArea: string, coords: { lat: number; lng: number }, language: Language) => {
-    setUser(prev => ({
-      ...prev,
+    const preferences: UserPreferences = {
       district: CITY,
       area: selectedArea,
       coordinates: coords,
-      language
+      language,
+      isOnline: user.isOnline,
+    };
+    setUser(prev => ({
+      ...prev,
+      ...preferences,
     }));
+    if (authUser) {
+      void saveUserPreferences(preferences).catch(error => {
+        toast.error('Could not save your location and language preferences.', {
+          description: error instanceof Error ? error.message : 'Please try again.',
+        });
+      });
+    }
     
     // Show post-location loading screen
     setIsPostLocationLoading(true);
@@ -247,11 +277,45 @@ export default function App() {
 
   const handleLanguageChange = (language: Language) => {
     setUser(prev => ({ ...prev, language }));
+    if (authUser) {
+      void saveUserPreferences({
+        district: user.district,
+        area: user.area,
+        coordinates: user.coordinates,
+        language,
+        isOnline: user.isOnline,
+      }).catch(error => {
+        toast.error('Could not save your language preference.', {
+          description: error instanceof Error ? error.message : 'Please try again.',
+        });
+      });
+    }
   };
 
   const handleAuthenticated = (identity: AuthUser) => {
     setAuthUser(identity);
+    setHasCompletedOnboarding(true);
     setCurrentScreen('home');
+    void (async () => {
+      try {
+        const savedPreferences = await getUserPreferences();
+        if (savedPreferences) {
+          setUser(prev => ({ ...prev, ...savedPreferences }));
+        } else {
+          await saveUserPreferences({
+            district: user.district,
+            area: user.area,
+            coordinates: user.coordinates,
+            language: user.language,
+            isOnline: user.isOnline,
+          });
+        }
+      } catch (error) {
+        toast.error('Could not load your saved preferences.', {
+          description: error instanceof Error ? error.message : 'Please try again.',
+        });
+      }
+    })();
     listReports()
       .then(setReports)
       .catch(error => {
@@ -259,6 +323,24 @@ export default function App() {
           description: error instanceof Error ? error.message : 'Please try again.',
         });
       });
+  };
+
+  const handleToggleOnline = () => {
+    const isOnline = !user.isOnline;
+    setUser(prev => ({ ...prev, isOnline }));
+    if (authUser) {
+      void saveUserPreferences({
+        district: user.district,
+        area: user.area,
+        coordinates: user.coordinates,
+        language: user.language,
+        isOnline,
+      }).catch(error => {
+        toast.error('Could not save your online mode preference.', {
+          description: error instanceof Error ? error.message : 'Please try again.',
+        });
+      });
+    }
   };
 
   const handleEmailVerified = (identity: AuthUser) => {
@@ -378,7 +460,7 @@ export default function App() {
                 user={user}
                 authUser={authUser}
                 onLanguageChange={handleLanguageChange}
-                onToggleOnline={() => setUser(prev => ({ ...prev, isOnline: !prev.isOnline }))}
+                onToggleOnline={handleToggleOnline}
                 onReportAgain={() => setCurrentScreen('report')}
                 onSignOut={handleSignOut}
               />

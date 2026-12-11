@@ -31,12 +31,16 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
 
     try {
       if (mode === 'register') {
-        const verification = await registerUser({ displayName, email, password });
-        setEmail(verification.email);
-        setPassword('');
-        setMode('login');
-        setCanResendVerification(true);
-        setNotice(verification.message);
+        const registration = await registerUser({ displayName, email, password });
+        if (registration.kind === 'authenticated') {
+          onAuthenticated(registration.user);
+        } else {
+          setEmail(registration.notice.email);
+          setPassword('');
+          setMode('login');
+          setCanResendVerification(true);
+          setNotice(registration.notice.message);
+        }
       } else {
         onAuthenticated(await loginUser({ email, password }));
       }
@@ -137,7 +141,7 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
             {isSubmitting ? 'Please wait...' : isRegistering ? 'Create account' : 'Sign in'}
             {!isSubmitting && <ArrowRight className="h-4 w-4" />}
           </Button>
-          {(canResendVerification || (!isRegistering && email.trim())) && (
+          {canResendVerification && (
             <Button
               type="button"
               variant="link"
@@ -163,9 +167,6 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
           >
             {isRegistering ? 'Sign in' : 'Create an account'}
           </button>
-        </p>
-        <p className="mt-5 text-center text-xs text-muted-foreground">
-          Verify your email address to activate your account.
         </p>
       </section>
     </main>

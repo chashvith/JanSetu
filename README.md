@@ -12,23 +12,24 @@ npm run build
 ```
 
 ## Backend
-The FastAPI service stores reports, comments, accounts, sessions, and per-account upvotes in PostgreSQL. Uploaded JPEG, PNG, and WebP images are stored separately under `backend/data/media` (maximum 10 MiB each), and report payloads store only their media URLs. On first run it creates the tables and seeds the demo reports. Creating an account or signing in is required to upvote or comment; comments use the account's display name, and vote state is returned for the signed-in account. New accounts must verify their email before signing in. Passwords are hashed, verification links expire after 24 hours, and bearer sessions expire after 30 days.
+The FastAPI service stores reports, comments, accounts, sessions, per-account upvotes, and each account's selected area, coordinates, language, and online/offline preference in PostgreSQL. Uploaded JPEG, PNG, and WebP images (maximum 10 MiB each) are stored in a public Supabase Storage bucket, and report payloads store their public URLs. Create a public bucket named `report-media` in Supabase Storage before uploading images. On first run the API creates its database tables and seeds the demo reports. Creating an account or signing in is required to upvote or comment; comments use the account's display name, and vote state is returned for the signed-in account. Passwords are hashed and bearer sessions expire after 30 days.
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r backend/requirements.txt
-export JANSETU_DATABASE_URL='postgresql+psycopg://postgres:YOUR_PASSWORD@localhost:5432/jansetu'
-uvicorn backend.app.main:app --reload --port 8000
+uvicorn backend.app.main:app --reload --port 8000 --env-file .env
 ```
 
-Create the `jansetu` database in PostgreSQL before starting the API. Set `JANSETU_DATABASE_URL` to your PostgreSQL connection URL in deployment; the default is `postgresql+psycopg://localhost/jansetu`. The existing SQLite database is not imported: PostgreSQL starts with fresh tables and the demo reports.
+For Supabase, add `JANSETU_DATABASE_URL` (the connection URL with the `postgresql+psycopg://` scheme), `SUPABASE_URL`, and `SUPABASE_SECRET_KEY` to `.env`. The backend creates its PostgreSQL tables and seeds demo reports on startup. The existing SQLite database is not imported. For local PostgreSQL, the default database URL is `postgresql+psycopg://localhost/jansetu`.
+
+Create a **public** Supabase Storage bucket named `report-media` (or set `JANSETU_SUPABASE_STORAGE_BUCKET` to your bucket name). Use a server-side Secret API key (`sb_secret_...`) for `SUPABASE_SECRET_KEY`, or the legacy `service_role` JWT for `SUPABASE_SERVICE_ROLE_KEY`. Keep either key in the backend environment only; never expose it in frontend code or commit it.
 
 Run the frontend in a second terminal with `npm run dev`. Vite proxies `/api` requests to FastAPI. The API docs are available at http://localhost:8000/docs.
 
-Set `JANSETU_MEDIA_DIR` to change the upload directory and `JANSETU_ALLOWED_ORIGINS` to configure comma-separated browser origins.
+For deployment, host FastAPI and the frontend, then set `VITE_API_BASE_URL` to the backend API URL ending in `/api` when building the frontend. Set `JANSETU_ALLOWED_ORIGINS` on the backend to the frontend's origin. The Vite proxy is for local development only.
 
-Email verification requires SMTP configuration: set `JANSETU_SMTP_HOST`, `JANSETU_SMTP_FROM`, and optionally `JANSETU_SMTP_PORT` (defaults to `587`), `JANSETU_SMTP_USERNAME`, `JANSETU_SMTP_PASSWORD`, and `JANSETU_SMTP_STARTTLS` (defaults to `true`). Set `JANSETU_FRONTEND_URL` if the frontend is not at `http://localhost:3000`. Keep SMTP credentials outside source control. Accounts created before email verification was enabled remain verified.
+Email verification is disabled by default, so accounts can register without SMTP. To enable it later, set `JANSETU_EMAIL_VERIFICATION_ENABLED=true` and configure `JANSETU_SMTP_HOST`, `JANSETU_SMTP_FROM`, and optionally `JANSETU_SMTP_PORT` (defaults to `587`), `JANSETU_SMTP_USERNAME`, `JANSETU_SMTP_PASSWORD`, and `JANSETU_SMTP_STARTTLS` (defaults to `true`). Verification links expire after 24 hours. Set `JANSETU_FRONTEND_URL` if the frontend is not at `http://localhost:3000`. Keep SMTP credentials outside source control.
 
 Run backend tests with:
 ```bash

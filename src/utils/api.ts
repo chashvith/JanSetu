@@ -1,4 +1,5 @@
 import type { Comment, Report } from '../App';
+import type { Language } from '../components/translations';
 
 type ApiComment = Omit<Comment, 'timestamp'> & { timestamp: string };
 type ApiReport = Omit<Report, 'timestamp' | 'comments'> & {
@@ -22,11 +23,28 @@ export interface VerificationNotice {
   message: string;
 }
 
+export type RegistrationResult =
+  | { kind: 'authenticated'; user: AuthUser }
+  | { kind: 'verification'; notice: VerificationNotice };
+
+export interface UserPreferences {
+  district: string;
+  area: string;
+  coordinates: { lat: number; lng: number };
+  language: Language;
+  isOnline: boolean;
+}
+
 const SESSION_TOKEN_KEY = 'jansetu-session-token';
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/+$/, '');
+
+function apiUrl(path: string): string {
+  return `${API_BASE_URL}${path}`;
+}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const token = localStorage.getItem(SESSION_TOKEN_KEY);
-  const response = await fetch(`/api${path}`, {
+  const response = await fetch(apiUrl(path), {
     ...init,
     headers: {
       'Content-Type': 'application/json',
@@ -63,11 +81,16 @@ async function authenticate(body: object): Promise<AuthUser> {
 
 export async function registerUser(
   input: { displayName: string; email: string; password: string },
-): Promise<VerificationNotice> {
-  return request<VerificationNotice>('/auth/register', {
+): Promise<RegistrationResult> {
+  const response = await request<AuthResponse | VerificationNotice>('/auth/register', {
     method: 'POST',
     body: JSON.stringify(input),
   });
+  if ('accessToken' in response) {
+    localStorage.setItem(SESSION_TOKEN_KEY, response.accessToken);
+    return { kind: 'authenticated', user: response.user };
+  }
+  return { kind: 'verification', notice: response };
 }
 
 export async function loginUser(input: { email: string; password: string }): Promise<AuthUser> {
@@ -95,6 +118,19 @@ export async function getCurrentUser(): Promise<AuthUser | null> {
     return null;
   }
   return request<AuthUser>('/auth/me');
+}
+
+export async function getUserPreferences(): Promise<UserPreferences | null> {
+  return request<UserPreferences | null>('/auth/preferences');
+}
+
+export async function saveUserPreferences(
+  preferences: UserPreferences,
+): Promise<UserPreferences> {
+  return request<UserPreferences>('/auth/preferences', {
+    method: 'POST',
+    body: JSON.stringify(preferences),
+  });
 }
 
 export async function logoutUser(): Promise<void> {
@@ -134,9 +170,11 @@ export async function createReport(
 export async function uploadReportMedia(file: File): Promise<string> {
   const formData = new FormData();
   formData.append('file', file);
+  const token = localStorage.getItem(SESSION_TOKEN_KEY);
 
-  const response = await fetch('/api/media', {
+  const response = await fetch(apiUrl('/media'), {
     method: 'POST',
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
     body: formData,
   });
   if (!response.ok) {

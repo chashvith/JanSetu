@@ -12,14 +12,23 @@ from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from pathlib import Path
 from typing import Annotated, Literal
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 from uuid import uuid4
 
-from fastapi import FastAPI, File, Header, HTTPException, Path as PathParam, UploadFile
+import httpx
+from fastapi import (
+    FastAPI,
+    File,
+    Header,
+    HTTPException,
+    Path as PathParam,
+    Response,
+    UploadFile,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import Connection, Engine, MappingResult, RowMapping
 from sqlalchemy.exc import IntegrityError
 
@@ -28,6 +37,7 @@ ROOT_DIR = Path(__file__).resolve().parents[2]
 DEFAULT_MEDIA_DIR = ROOT_DIR / "backend" / "data" / "media"
 SEED_REPORTS_PATH = Path(__file__).with_name("seed_reports.json")
 MAX_MEDIA_SIZE = 10 * 1024 * 1024
+DEFAULT_STORAGE_BUCKET = "report-media"
 PASSWORD_HASH_ITERATIONS = 310_000
 SESSION_LIFETIME = timedelta(days=30)
 EMAIL_VERIFICATION_LIFETIME = timedelta(hours=24)
@@ -100,6 +110,14 @@ class UserIdentity(ApiModel):
     id: str
     display_name: str
     email: str
+
+
+class UserPreferences(ApiModel):
+    district: Annotated[str, Field(min_length=1, max_length=100)]
+    area: Annotated[str, Field(min_length=1, max_length=100)]
+    coordinates: Coordinates
+    language: Literal["english", "kannada", "hindi", "tamil", "telugu"]
+    is_online: bool = True
 
 
 class AuthRegister(ApiModel):
@@ -213,6 +231,47 @@ def media_directory() -> Path:
     return Path(os.environ.get("JANSETU_MEDIA_DIR", DEFAULT_MEDIA_DIR))
 
 
+def supabase_storage_settings() -> tuple[str, str, str]:
+    project_url = (
+        os.environ.get("JANSETU_SUPABASE_URL")
+        or os.environ.get("SUPABASE_URL", "")
+    ).strip().rstrip("/")
+    server_key = (
+        os.environ.get("JANSETU_SUPABASE_SECRET_KEY")
+        or os.environ.get("SUPABASE_SECRET_KEY", "")
+    ).strip()
+    if not server_key:
+        server_key = os.environ.get(
+            "JANSETU_SUPABASE_SERVICE_ROLE_KEY", ""
+        ).strip()
+    if not server_key:
+        server_key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    bucket = os.environ.get(
+        "JANSETU_SUPABASE_STORAGE_BUCKET", DEFAULT_STORAGE_BUCKET
+    ).strip()
+    parsed_url = urlsplit(project_url)
+    if (
+        parsed_url.scheme != "https"
+        or not parsed_url.netloc
+        or parsed_url.path not in {"", "/"}
+        or parsed_url.query
+        or parsed_url.fragment
+        or not (
+            server_key.startswith("sb_secret_")
+            or server_key.startswith("eyJ")
+        )
+        or not bucket
+    ):
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Supabase Storage is not configured. Set SUPABASE_URL and "
+                "SUPABASE_SECRET_KEY."
+            ),
+        )
+    return f"{parsed_url.scheme}://{parsed_url.netloc}", server_key, bucket
+
+
 def database_url() -> str:
     return os.environ.get("JANSETU_DATABASE_URL", DEFAULT_DATABASE_URL)
 
@@ -253,6 +312,12 @@ class DatabaseConnection:
             return ""
         return f" FOR UPDATE OF {table}" if table else " FOR UPDATE"
 
+    def has_column(self, table_name: str, column_name: str) -> bool:
+        return any(
+            column["name"] == column_name
+            for column in inspect(self._connection).get_columns(table_name)
+        )
+
 
 def serialize_report(report: Report) -> str:
     return report.model_dump_json(by_alias=True, exclude={"has_user_upvoted"})
@@ -291,6 +356,24 @@ def initialize_database() -> None:
             )
             """
         )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS user_preferences (
+                user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                district TEXT NOT NULL,
+                area TEXT NOT NULL,
+                latitude DOUBLE PRECISION NOT NULL,
+                longitude DOUBLE PRECISION NOT NULL,
+                language TEXT NOT NULL,
+                is_online BOOLEAN NOT NULL DEFAULT TRUE
+            )
+            """
+        )
+        if not connection.has_column("user_preferences", "is_online"):
+            connection.execute(
+                "ALTER TABLE user_preferences "
+                "ADD COLUMN is_online BOOLEAN NOT NULL DEFAULT TRUE"
+            )
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS email_verification_tokens (
@@ -379,6 +462,16 @@ def smtp_settings() -> tuple[str, int, str, str | None, str | None, bool]:
         )
     use_starttls = starttls_value in {"true", "1", "yes"}
     return host, port, sender, username, password, use_starttls
+
+
+def email_verification_enabled() -> bool:
+    value = os.environ.get("JANSETU_EMAIL_VERIFICATION_ENABLED", "false").strip().lower()
+    if value not in {"true", "false"}:
+        raise HTTPException(
+            status_code=503,
+            detail="Email verification setting must be either true or false",
+        )
+    return value == "true"
 
 
 def send_verification_email(email: str, token: str) -> None:
@@ -526,14 +619,22 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@app.post("/api/auth/register", response_model=VerificationNotice, status_code=202)
-def register(auth_data: AuthRegister) -> VerificationNotice:
+@app.post(
+    "/api/auth/register",
+    response_model=AuthResponse | VerificationNotice,
+)
+def register(
+    auth_data: AuthRegister, response: Response
+) -> AuthResponse | VerificationNotice:
     salt = secrets.token_bytes(16)
     user = UserIdentity(
         id=str(uuid4()),
         display_name=auth_data.display_name,
         email=auth_data.email,
     )
+    verification_required = email_verification_enabled()
+    verification_token: str | None = None
+    auth_response: AuthResponse | None = None
     with database_connection() as connection:
         existing_user = connection.execute(
             "SELECT 1 FROM users WHERE email = ?", (user.email,)
@@ -542,13 +643,14 @@ def register(auth_data: AuthRegister) -> VerificationNotice:
             raise HTTPException(
                 status_code=409, detail="An account with this email already exists"
             )
-        smtp_settings()
+        if verification_required:
+            smtp_settings()
         try:
             connection.execute(
                 """
                 INSERT INTO users
                     (id, email, display_name, password_salt, password_hash, created_at, email_verified)
-                VALUES (?, ?, ?, ?, ?, ?, FALSE)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     user.id,
@@ -557,18 +659,27 @@ def register(auth_data: AuthRegister) -> VerificationNotice:
                     salt.hex(),
                     hash_password(auth_data.password, salt),
                     datetime.now(timezone.utc).isoformat(),
+                    not verification_required,
                 ),
             )
-            verification_token = issue_email_verification(connection, user.id)
+            if verification_required:
+                verification_token = issue_email_verification(connection, user.id)
+            else:
+                auth_response = create_session(connection, user)
         except IntegrityError as error:
             raise HTTPException(
                 status_code=409, detail="An account with this email already exists"
             ) from error
-    send_verification_email(user.email, verification_token)
-    return VerificationNotice(
-        email=user.email,
-        message="Check your email for a link to verify your JanSetu account.",
-    )
+    if verification_token is not None:
+        send_verification_email(user.email, verification_token)
+        response.status_code = 202
+        return VerificationNotice(
+            email=user.email,
+            message="Check your email for a link to verify your JanSetu account.",
+        )
+    if auth_response is None:
+        raise RuntimeError("Account registration did not produce a response")
+    return auth_response
 
 
 @app.post("/api/auth/verify-email", response_model=AuthResponse)
@@ -666,7 +777,7 @@ def login(auth_data: AuthLogin) -> AuthResponse:
         password_hash = hash_password(auth_data.password, salt)
         if not hmac.compare_digest(password_hash, row["password_hash"]):
             raise HTTPException(status_code=401, detail="Invalid email or password")
-        if not row["email_verified"]:
+        if email_verification_enabled() and not row["email_verified"]:
             raise HTTPException(
                 status_code=403,
                 detail="Verify your email address before signing in.",
@@ -689,6 +800,67 @@ def get_current_user(
     return user
 
 
+@app.get("/api/auth/preferences", response_model=UserPreferences | None)
+def get_user_preferences(
+    authorization: Annotated[str | None, Header()] = None,
+) -> UserPreferences | None:
+    with database_connection() as connection:
+        user = resolve_user(connection, authorization)
+        if user is None:
+            raise HTTPException(status_code=401, detail="Authentication required")
+        row = connection.execute(
+            """
+            SELECT district, area, latitude, longitude, language, is_online
+            FROM user_preferences WHERE user_id = ?
+            """,
+            (user.id,),
+        ).fetchone()
+    if row is None:
+        return None
+    return UserPreferences(
+        district=row["district"],
+        area=row["area"],
+        coordinates=Coordinates(lat=row["latitude"], lng=row["longitude"]),
+        language=row["language"],
+        is_online=row["is_online"],
+    )
+
+
+@app.post("/api/auth/preferences", response_model=UserPreferences)
+def save_user_preferences(
+    preferences: UserPreferences,
+    authorization: Annotated[str | None, Header()] = None,
+) -> UserPreferences:
+    with database_connection() as connection:
+        user = resolve_user(connection, authorization)
+        if user is None:
+            raise HTTPException(status_code=401, detail="Authentication required")
+        connection.execute(
+            """
+            INSERT INTO user_preferences
+                (user_id, district, area, latitude, longitude, language, is_online)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (user_id) DO UPDATE SET
+                district = excluded.district,
+                area = excluded.area,
+                latitude = excluded.latitude,
+                longitude = excluded.longitude,
+                language = excluded.language,
+                is_online = excluded.is_online
+            """,
+            (
+                user.id,
+                preferences.district,
+                preferences.area,
+                preferences.coordinates.lat,
+                preferences.coordinates.lng,
+                preferences.language,
+                preferences.is_online,
+            ),
+        )
+    return preferences
+
+
 @app.post("/api/auth/logout", status_code=204)
 def logout(authorization: Annotated[str | None, Header()] = None) -> None:
     with database_connection() as connection:
@@ -702,7 +874,15 @@ def logout(authorization: Annotated[str | None, Header()] = None) -> None:
 
 
 @app.post("/api/media", response_model=MediaUploadResponse, status_code=201)
-def upload_media(file: UploadFile = File(...)) -> MediaUploadResponse:
+def upload_media(
+    file: UploadFile = File(...),
+    authorization: Annotated[str | None, Header()] = None,
+) -> MediaUploadResponse:
+    with database_connection() as connection:
+        user = resolve_user(connection, authorization)
+        if user is None:
+            raise HTTPException(status_code=401, detail="Authentication required")
+
     media_type = file.content_type
     if media_type not in MEDIA_TYPES:
         raise HTTPException(status_code=415, detail="Only JPEG, PNG, and WebP images are allowed")
@@ -715,11 +895,40 @@ def upload_media(file: UploadFile = File(...)) -> MediaUploadResponse:
     if not is_valid_image(content):
         raise HTTPException(status_code=415, detail="Uploaded file does not match its image type")
 
+    project_url, service_key, bucket = supabase_storage_settings()
     filename = f"{uuid4()}{extension}"
-    directory = media_directory()
-    directory.mkdir(parents=True, exist_ok=True)
-    (directory / filename).write_bytes(content)
-    return MediaUploadResponse(url=f"/api/media/{filename}")
+    storage_path = f"{quote(bucket, safe='')}/{filename}"
+    storage_url = f"{project_url}/storage/v1/object/{storage_path}"
+    headers = {
+        "apikey": service_key,
+        "Content-Type": media_type,
+        "x-upsert": "false",
+    }
+    if not service_key.startswith("sb_secret_"):
+        headers["Authorization"] = f"Bearer {service_key}"
+    try:
+        storage_response = httpx.post(
+            storage_url,
+            content=content,
+            headers=headers,
+            timeout=15,
+        )
+        storage_response.raise_for_status()
+    except httpx.HTTPStatusError as error:
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                "Supabase Storage rejected the upload "
+                f"(HTTP {error.response.status_code})"
+            ),
+        ) from error
+    except httpx.RequestError as error:
+        raise HTTPException(
+            status_code=502, detail="Could not reach Supabase Storage"
+        ) from error
+
+    public_url = f"{project_url}/storage/v1/object/public/{storage_path}"
+    return MediaUploadResponse(url=public_url)
 
 
 @app.get("/api/media/{filename}")

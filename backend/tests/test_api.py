@@ -46,25 +46,70 @@ def client(tmp_path, monkeypatch, sent_emails):
     monkeypatch.setenv("JANSETU_MEDIA_DIR", str(tmp_path / "media"))
     monkeypatch.setenv("JANSETU_SMTP_HOST", "smtp.example.test")
     monkeypatch.setenv("JANSETU_SMTP_FROM", "no-reply@example.test")
+    monkeypatch.setenv("JANSETU_EMAIL_VERIFICATION_ENABLED", "true")
+    monkeypatch.setenv("SUPABASE_URL", "https://project.supabase.co")
+    monkeypatch.setenv("SUPABASE_SECRET_KEY", "sb_secret_test_storage_key")
+    monkeypatch.setenv("JANSETU_SUPABASE_STORAGE_BUCKET", "report-media")
     with TestClient(app) as test_client:
         yield test_client
 
 
-def test_media_upload_returns_retrievable_url(client):
-    image = b"\x89PNG\r\n\x1a\nimage-content"
+@pytest.fixture
+def auth_headers(client, sent_emails):
+    headers, _ = create_account(client, sent_emails)
+    return headers
 
+
+def test_media_upload_returns_public_supabase_url(client, auth_headers, monkeypatch):
+    image = b"\x89PNG\r\n\x1a\nimage-content"
+    storage_requests = []
+
+    class FakeStorageResponse:
+        def raise_for_status(self):
+            return None
+
+    def fake_storage_upload(url, *, content, headers, timeout):
+        storage_requests.append((url, content, headers, timeout))
+        return FakeStorageResponse()
+
+    monkeypatch.setattr(main.httpx, "post", fake_storage_upload)
     response = client.post(
         "/api/media",
         files={"file": ("photo.png", image, "image/png")},
+        headers=auth_headers,
     )
 
     assert response.status_code == 201
     media_url = response.json()["url"]
-    assert media_url.startswith("/api/media/")
-    retrieved = client.get(media_url)
-    assert retrieved.status_code == 200
-    assert retrieved.content == image
-    assert retrieved.headers["content-type"] == "image/png"
+    assert media_url.startswith(
+        "https://project.supabase.co/storage/v1/object/public/report-media/"
+    )
+    assert len(storage_requests) == 1
+    upload_url, uploaded_content, headers, timeout = storage_requests[0]
+    assert upload_url.startswith(
+        "https://project.supabase.co/storage/v1/object/report-media/"
+    )
+    assert uploaded_content == image
+    assert headers["apikey"] == "sb_secret_test_storage_key"
+    assert "Authorization" not in headers
+    assert headers["Content-Type"] == "image/png"
+    assert headers["x-upsert"] == "false"
+    assert timeout == 15
+
+
+def test_media_upload_requires_supabase_storage_configuration(
+    client, auth_headers, monkeypatch
+):
+    monkeypatch.delenv("SUPABASE_SECRET_KEY")
+
+    response = client.post(
+        "/api/media",
+        files={"file": ("photo.png", b"\x89PNG\r\n\x1a\nimage-content", "image/png")},
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 503
+    assert "Supabase Storage is not configured" in response.json()["detail"]
 
 
 @pytest.mark.parametrize(
@@ -76,14 +121,24 @@ def test_media_upload_returns_retrievable_url(client):
     ],
 )
 def test_media_upload_rejects_unsupported_or_invalid_files(
-    client, filename, content, content_type, expected_status
+    client, auth_headers, filename, content, content_type, expected_status
 ):
     response = client.post(
         "/api/media",
         files={"file": (filename, content, content_type)},
+        headers=auth_headers,
     )
 
     assert response.status_code == expected_status
+
+
+def test_media_upload_requires_authentication(client):
+    response = client.post(
+        "/api/media",
+        files={"file": ("photo.png", b"\x89PNG\r\n\x1a\nimage-content", "image/png")},
+    )
+
+    assert response.status_code == 401
 
 
 def test_seed_reports_are_available(client):
@@ -254,6 +309,62 @@ def test_registration_login_and_logout_manage_sessions(client, sent_emails):
     ).status_code == 401
 
 
+def test_user_preferences_are_persisted_per_account(client, sent_emails):
+    alice_headers, _ = create_account(
+        client, sent_emails, email="alice@example.com"
+    )
+    bob_headers, _ = create_account(
+        client, sent_emails, email="bob@example.com"
+    )
+    preferences = {
+        "district": "Bengaluru",
+        "area": "Indiranagar",
+        "coordinates": {"lat": 12.9784, "lng": 77.6408},
+        "language": "kannada",
+        "isOnline": False,
+    }
+
+    saved = client.post(
+        "/api/auth/preferences", json=preferences, headers=alice_headers
+    )
+
+    assert saved.status_code == 200
+    assert client.get(
+        "/api/auth/preferences", headers=alice_headers
+    ).json() == preferences
+    assert client.get(
+        "/api/auth/preferences", headers=bob_headers
+    ).json() is None
+    assert client.get("/api/auth/preferences").status_code == 401
+
+
+def test_initialize_database_adds_online_mode_to_existing_preferences(
+    tmp_path, monkeypatch
+):
+    database_url = f"sqlite:///{tmp_path / 'legacy.db'}"
+    engine = main.create_engine(database_url)
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            """
+            CREATE TABLE user_preferences (
+                user_id TEXT PRIMARY KEY,
+                district TEXT NOT NULL,
+                area TEXT NOT NULL,
+                latitude DOUBLE PRECISION NOT NULL,
+                longitude DOUBLE PRECISION NOT NULL,
+                language TEXT NOT NULL
+            )
+            """
+        )
+    engine.dispose()
+    monkeypatch.setenv("JANSETU_DATABASE_URL", database_url)
+
+    main.initialize_database()
+
+    with main.database_connection() as connection:
+        assert connection.has_column("user_preferences", "is_online")
+
+
 def test_new_account_cannot_sign_in_until_email_is_verified(client, sent_emails):
     registration = client.post(
         "/api/auth/register",
@@ -315,7 +426,32 @@ def test_resending_verification_rotates_the_single_use_token(
     ).status_code == 200
 
 
+def test_registration_skips_verification_without_smtp(client, sent_emails, monkeypatch):
+    monkeypatch.delenv("JANSETU_EMAIL_VERIFICATION_ENABLED")
+    monkeypatch.delenv("JANSETU_SMTP_HOST")
+    monkeypatch.delenv("JANSETU_SMTP_FROM")
+
+    response = client.post(
+        "/api/auth/register",
+        json={
+            "displayName": "New Citizen",
+            "email": "new@example.com",
+            "password": "secure password 123",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["user"]["email"] == "new@example.com"
+    assert response.json()["accessToken"]
+    assert sent_emails == []
+    assert client.post(
+        "/api/auth/login",
+        json={"email": "new@example.com", "password": "secure password 123"},
+    ).status_code == 200
+
+
 def test_registration_requires_email_delivery_configuration(client, monkeypatch):
+    monkeypatch.setenv("JANSETU_EMAIL_VERIFICATION_ENABLED", "true")
     monkeypatch.delenv("JANSETU_SMTP_HOST")
 
     response = client.post(

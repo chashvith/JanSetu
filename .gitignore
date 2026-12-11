@@ -1,17 +1,22 @@
 # Dependencies
 node_modules
 node_modules/
+.venv/
+__pycache__/
+*.py[cod]
 /.pnp
 .pnp.js
 
 # Testing
 /coverage
+.pytest_cache/
 
 # Production build
 dist
 dist/
 build
 *.local
+backend/data/
 
 # Environment variables
 .env

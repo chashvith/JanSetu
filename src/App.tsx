@@ -10,10 +10,21 @@ import { LeafletMapScreen } from './components/LeafletMapScreen';
 import { ProfileScreen } from './components/ProfileScreen';
 import { AnalyticsScreen } from './components/AnalyticsScreen';
 import { BottomNavigation } from './components/BottomNavigation';
+import { EmailVerificationScreen } from './components/EmailVerificationScreen';
 import { seedReports } from './data/seedReports';
 import { BRAND } from './brand';
 import { CITY, CITY_CENTER, distanceKm } from './utils/geo';
 import { translations, Language } from './components/translations';
+import { AuthScreen } from './components/AuthScreen';
+import {
+  addReportComment,
+  AuthUser,
+  createReport,
+  getCurrentUser,
+  listReports,
+  logoutUser,
+  toggleReportUpvote,
+} from './utils/api';
 
 export interface Report {
   id: string;
@@ -52,6 +63,7 @@ export interface Comment {
   text: string;
   timestamp: Date;
   author: string;
+  userId?: string;
 }
 
 export interface User {
@@ -78,6 +90,11 @@ export default function App() {
   const [reports, setReports] = useState<Report[]>(seedReports);
   const [selectedReport, setSelectedReport] = useState<Report | null>(null);
   const [hasCompletedOnboarding, setHasCompletedOnboarding] = useState(false);
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [verificationToken, setVerificationToken] = useState(
+    () => new URLSearchParams(window.location.search).get('verify'),
+  );
 
   // App initialization loading
   useEffect(() => {
@@ -89,6 +106,62 @@ export default function App() {
 
     initializeApp();
   }, []);
+
+  useEffect(() => {
+    let isActive = true;
+    const handleSessionExpired = () => {
+      setAuthUser(null);
+      setSelectedReport(null);
+      setReports(prev => prev.map(report => ({ ...report, hasUserUpvoted: false })));
+    };
+    window.addEventListener('jansetu:session-expired', handleSessionExpired);
+
+    const loadAppData = async () => {
+      try {
+        const currentUser = await getCurrentUser();
+        if (isActive) {
+          setAuthUser(currentUser);
+        }
+      } catch (error) {
+        if (isActive) {
+          toast.error('Could not restore your sign-in.', {
+            description: error instanceof Error ? error.message : 'Please sign in again.',
+          });
+        }
+      }
+
+      try {
+        const reportsFromApi = await listReports();
+        if (isActive) {
+          setReports(reportsFromApi);
+        }
+      } catch (error) {
+        if (isActive) {
+          toast.error('Could not load reports from the backend. Showing demo reports.', {
+            description: error instanceof Error ? error.message : 'Please check that FastAPI is running.',
+          });
+        }
+      } finally {
+        if (isActive) {
+          setAuthReady(true);
+        }
+      }
+    };
+
+    void loadAppData();
+
+    return () => {
+      isActive = false;
+      window.removeEventListener('jansetu:session-expired', handleSessionExpired);
+    };
+  }, []);
+
+  const clearVerificationLink = () => {
+    const url = new URL(window.location.href);
+    url.searchParams.delete('verify');
+    window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+    setVerificationToken(null);
+  };
 
   const handleCompleteOnboarding = (selectedArea: string, coords: { lat: number; lng: number }, language: Language) => {
     setUser(prev => ({
@@ -110,18 +183,19 @@ export default function App() {
     }, 3000); // 3 second post-location loading
   };
 
-  const handleAddReport = (newReport: Omit<Report, 'id' | 'timestamp' | 'upvotes' | 'comments' | 'distance' | 'hasUserUpvoted'>) => {
-    const report: Report = {
-      ...newReport,
-      id: Date.now().toString(),
-      timestamp: new Date(),
-      upvotes: 0,
-      comments: [],
-      distance: 0,
-      hasUserUpvoted: false
-    };
+  const replaceReport = (updatedReport: Report) => {
+    setReports(prev => prev.map(report => report.id === updatedReport.id ? updatedReport : report));
+    setSelectedReport(prev => prev?.id === updatedReport.id ? updatedReport : prev);
+  };
 
-    if (user.isOnline) {
+  const handleAddReport = async (newReport: Omit<Report, 'id' | 'timestamp' | 'upvotes' | 'comments' | 'distance' | 'hasUserUpvoted'>): Promise<boolean> => {
+    if (!user.isOnline) {
+      toast.error('You are offline. Connect to submit your report.');
+      return false;
+    }
+
+    try {
+      const report = await createReport(newReport);
       setReports(prev => [report, ...prev]);
       toast.success(
         `🎉 ${translations[user.language].reportSubmitted} #${report.id.slice(-4)}`,
@@ -130,19 +204,14 @@ export default function App() {
           duration: 4000,
         }
       );
-    } else {
-      // Simulate offline save
-      toast.info(translations[user.language].savedOffline);
-      // In a real app, this would be stored in localStorage or IndexedDB
-      setTimeout(() => {
-        if (user.isOnline) {
-          setReports(prev => [report, ...prev]);
-          toast.success(translations[user.language].syncComplete);
-        }
-      }, 3000);
+      setCurrentScreen('home');
+      return true;
+    } catch (error) {
+      toast.error('Could not submit report.', {
+        description: error instanceof Error ? error.message : 'Please try again.',
+      });
+      return false;
     }
-
-    setCurrentScreen('home');
   };
 
   const getDepartmentName = (issueType: string) => {
@@ -156,58 +225,82 @@ export default function App() {
     return departments[issueType.toLowerCase()] || BRAND.authority;
   };
 
-  const handleUpvote = (reportId: string) => {
-    setReports(prev => prev.map(report => {
-      if (report.id === reportId) {
-        const hasUpvoted = report.hasUserUpvoted;
-        return {
-          ...report,
-          upvotes: hasUpvoted ? report.upvotes - 1 : report.upvotes + 1,
-          hasUserUpvoted: !hasUpvoted
-        };
-      }
-      return report;
-    }));
+  const handleUpvote = async (reportId: string) => {
+    try {
+      replaceReport(await toggleReportUpvote(reportId));
+    } catch (error) {
+      toast.error('Could not update upvote.', {
+        description: error instanceof Error ? error.message : 'Please try again.',
+      });
+    }
   };
 
-  const handleAddComment = (reportId: string, commentText: string) => {
-    const newComment: Comment = {
-      id: Date.now().toString(),
-      text: commentText,
-      timestamp: new Date(),
-      author: 'You'
-    };
-
-    setReports(prev => prev.map(report => {
-      if (report.id === reportId) {
-        const updatedReport = {
-          ...report,
-          comments: [...report.comments, newComment]
-        };
-        
-        // Update selectedReport if it's the same report being commented on
-        if (selectedReport && selectedReport.id === reportId) {
-          setSelectedReport(updatedReport);
-        }
-        
-        return updatedReport;
-      }
-      return report;
-    }));
+  const handleAddComment = async (reportId: string, commentText: string) => {
+    try {
+      replaceReport(await addReportComment(reportId, commentText));
+    } catch (error) {
+      toast.error('Could not add comment.', {
+        description: error instanceof Error ? error.message : 'Please try again.',
+      });
+    }
   };
 
   const handleLanguageChange = (language: Language) => {
     setUser(prev => ({ ...prev, language }));
   };
 
+  const handleAuthenticated = (identity: AuthUser) => {
+    setAuthUser(identity);
+    setCurrentScreen('home');
+    listReports()
+      .then(setReports)
+      .catch(error => {
+        toast.error('Could not refresh reports for your account.', {
+          description: error instanceof Error ? error.message : 'Please try again.',
+        });
+      });
+  };
+
+  const handleEmailVerified = (identity: AuthUser) => {
+    clearVerificationLink();
+    handleAuthenticated(identity);
+  };
+
+  const handleSignOut = async () => {
+    try {
+      await logoutUser();
+    } catch (error) {
+      toast.error('Could not end the server session.', {
+        description: error instanceof Error ? error.message : 'Your local sign-in has been cleared.',
+      });
+    } finally {
+      setAuthUser(null);
+      setSelectedReport(null);
+      setReports(prev => prev.map(report => ({ ...report, hasUserUpvoted: false })));
+    }
+  };
+
   const t = translations[user.language];
   const reportsNear = reports.map(r => ({ ...r, distance: distanceKm(user.coordinates, r.coordinates) }));
 
   // Show loading screen first
-  if (isLoading) {
+  if (isLoading || !authReady) {
     return (
       <>
         <LoadingScreen />
+      </>
+    );
+  }
+
+  if (verificationToken) {
+    return (
+      <>
+        <EmailVerificationScreen
+          token={verificationToken}
+          onVerified={handleEmailVerified}
+          onCancel={clearVerificationLink}
+        />
+        <Toaster />
       </>
     );
   }
@@ -232,6 +325,15 @@ export default function App() {
           />
           <Toaster />
         </div>
+      </>
+    );
+  }
+
+  if (!authUser) {
+    return (
+      <>
+        <AuthScreen onAuthenticated={handleAuthenticated} />
+        <Toaster />
       </>
     );
   }
@@ -274,9 +376,11 @@ export default function App() {
               <ProfileScreen 
                 reports={reports.filter(r => r.userId === 'current-user')}
                 user={user}
+                authUser={authUser}
                 onLanguageChange={handleLanguageChange}
                 onToggleOnline={() => setUser(prev => ({ ...prev, isOnline: !prev.isOnline }))}
                 onReportAgain={() => setCurrentScreen('report')}
+                onSignOut={handleSignOut}
               />
             )}
           </div>

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Settings, Globe, Wifi, WifiOff, Plus, User, MapPin, Calendar, Award, TrendingUp, Languages, Clock, Star, Download, RotateCcw } from 'lucide-react';
+import { Settings, Globe, Wifi, WifiOff, Plus, User, MapPin, Calendar, Award, TrendingUp, Languages, Clock, Star, Download, RotateCcw, LogOut } from 'lucide-react';
 import { Button } from './ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
 import { Switch } from './ui/switch';
@@ -9,6 +9,7 @@ import { Separator } from './ui/separator';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs';
 import { motion } from 'motion/react';
 import { Report, User as UserType } from '../App';
+import { AuthUser } from '../utils/api';
 import { translations, languageOptions, Language } from './translations';
 import { TechShowcase } from './TechShowcase';
 import { ImageWithFallback } from './figma/ImageWithFallback';
@@ -16,18 +17,22 @@ import { ImageWithFallback } from './figma/ImageWithFallback';
 interface ProfileScreenProps {
   reports: Report[];
   user: UserType;
+  authUser: AuthUser;
   onLanguageChange: (language: Language) => void;
   onToggleOnline: () => void;
   onReportAgain: () => void;
+  onSignOut: () => void;
 }
 
 
 export function ProfileScreen({ 
   reports, 
   user, 
+  authUser,
   onLanguageChange, 
   onToggleOnline,
-  onReportAgain 
+  onReportAgain,
+  onSignOut,
 }: ProfileScreenProps) {
   const t = translations[user.language];
 
@@ -204,7 +209,8 @@ export function ProfileScreen({
               <User className="w-6 h-6 text-white" />
             </div>
             <div>
-              <h2 className="font-medium">Bengaluru Citizen</h2>
+              <h2 className="font-medium">{authUser.displayName}</h2>
+              <p className="text-xs text-muted-foreground">{authUser.email}</p>
               <p className="text-sm text-muted-foreground">📍 {user.area}, {user.district}</p>
             </div>
           </div>
@@ -223,6 +229,10 @@ export function ProfileScreen({
               <p className="text-xs text-muted-foreground">Resolved</p>
             </div>
           </div>
+          <Button variant="outline" size="sm" className="mt-4 w-full" onClick={onSignOut}>
+            <LogOut className="h-4 w-4" />
+            Sign out
+          </Button>
         </div>
 
         {/* Tabs */}

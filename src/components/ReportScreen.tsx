@@ -13,10 +13,11 @@ import { ImageWithFallback } from './figma/ImageWithFallback';
 import { analyzeImage, AIAnalysisResult } from '../utils/aiClassification';
 import { VoiceRecorder } from './VoiceRecorder';
 import { toast } from 'sonner';
+import { uploadReportMedia } from '../utils/api';
 
 interface ReportScreenProps {
   user: User;
-  onSubmit: (report: Omit<Report, 'id' | 'timestamp' | 'upvotes' | 'comments' | 'distance' | 'hasUserUpvoted'>) => void;
+  onSubmit: (report: Omit<Report, 'id' | 'timestamp' | 'upvotes' | 'comments' | 'distance' | 'hasUserUpvoted'>) => Promise<boolean>;
   onCancel: () => void;
 }
 
@@ -29,8 +30,11 @@ const issueTypes = [
   { value: 'other', aiTag: 'Other' }
 ];
 
+const MAX_IMAGE_SIZE = 10 * 1024 * 1024;
+
 export function ReportScreen({ user, onSubmit, onCancel }: ReportScreenProps) {
   const [capturedPhoto, setCapturedPhoto] = useState<string>('');
+  const [selectedImage, setSelectedImage] = useState<File | null>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const uploadInputRef = useRef<HTMLInputElement>(null);
   const [issueType, setIssueType] = useState<string>('');
@@ -39,8 +43,17 @@ export function ReportScreen({ user, onSubmit, onCancel }: ReportScreenProps) {
   const [hasVoiceNote, setHasVoiceNote] = useState(false);
   const [aiAnalysis, setAiAnalysis] = useState<AIAnalysisResult | null>(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const t = translations[user.language];
+
+  useEffect(() => {
+    return () => {
+      if (capturedPhoto.startsWith('blob:')) {
+        URL.revokeObjectURL(capturedPhoto);
+      }
+    };
+  }, [capturedPhoto]);
 
   // Trigger AI analysis when photo and description are available
   useEffect(() => {
@@ -69,57 +82,62 @@ export function ReportScreen({ user, onSubmit, onCancel }: ReportScreenProps) {
       return;
     }
 
-    if (!file.type.startsWith('image/')) {
-      toast.error('Please select an image file.');
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      toast.error('Please select a JPEG, PNG, or WebP image.');
       return;
     }
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setCapturedPhoto(reader.result);
-      } else {
-        toast.error('Could not read the selected image. Please try another file.');
-      }
-    };
-    reader.onerror = () => {
-      toast.error('Could not read the selected image. Please try another file.');
-    };
-    reader.readAsDataURL(file);
+    if (file.size > MAX_IMAGE_SIZE) {
+      toast.error('Image must be 10 MiB or smaller.');
+      return;
+    }
+
+    setCapturedPhoto(URL.createObjectURL(file));
+    setSelectedImage(file);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     
-    if (!capturedPhoto || !issueType) {
+    if (!selectedImage || !issueType) {
       return;
     }
 
     const selectedIssueType = issueTypes.find(type => type.value === issueType);
-    
-    const newReport: Omit<Report, 'id' | 'timestamp' | 'upvotes' | 'comments' | 'distance' | 'hasUserUpvoted'> = {
-      title: aiAnalysis?.primaryIssue 
-        ? `${aiAnalysis.primaryIssue} issue detected` 
-        : `${selectedIssueType?.aiTag} reported`,
-      description: description || `${selectedIssueType?.aiTag} issue reported via JanSetu`,
-      imageUrl: capturedPhoto,
-      district: user.district,
-      ward: user.area,
-      street: 'Near your location',
-      coordinates: {
-        lat: user.coordinates.lat + (Math.random() - 0.5) * 0.01,
-        lng: user.coordinates.lng + (Math.random() - 0.5) * 0.01
-      },
-      aiTag: aiAnalysis?.primaryIssue || selectedIssueType?.aiTag || 'Unknown',
-      aiConfidence: aiAnalysis?.confidence || Math.floor(Math.random() * 15) + 85,
-      status: 'pending' as const,
-      severity: aiAnalysis?.severity || severity[0],
-      type: issueType,
-      userId: 'current-user',
-      priority: (aiAnalysis?.priority === 'critical' ? 'high' : aiAnalysis?.priority) || (severity[0] >= 7 ? 'high' : severity[0] >= 4 ? 'medium' : 'low')
-    };
 
-    onSubmit(newReport);
+    setIsSubmitting(true);
+    try {
+      const imageUrl = await uploadReportMedia(selectedImage);
+      const newReport: Omit<Report, 'id' | 'timestamp' | 'upvotes' | 'comments' | 'distance' | 'hasUserUpvoted'> = {
+        title: aiAnalysis?.primaryIssue
+          ? `${aiAnalysis.primaryIssue} issue detected`
+          : `${selectedIssueType?.aiTag} reported`,
+        description: description || `${selectedIssueType?.aiTag} issue reported via JanSetu`,
+        imageUrl,
+        media: [{ id: imageUrl, type: 'image', url: imageUrl }],
+        district: user.district,
+        ward: user.area,
+        street: 'Near your location',
+        coordinates: {
+          lat: user.coordinates.lat + (Math.random() - 0.5) * 0.01,
+          lng: user.coordinates.lng + (Math.random() - 0.5) * 0.01
+        },
+        aiTag: aiAnalysis?.primaryIssue || selectedIssueType?.aiTag || 'Unknown',
+        aiConfidence: aiAnalysis?.confidence || Math.floor(Math.random() * 15) + 85,
+        status: 'pending',
+        severity: aiAnalysis?.severity || severity[0],
+        type: issueType,
+        userId: 'current-user',
+        priority: (aiAnalysis?.priority === 'critical' ? 'high' : aiAnalysis?.priority) || (severity[0] >= 7 ? 'high' : severity[0] >= 4 ? 'medium' : 'low')
+      };
+      await onSubmit(newReport);
+    } catch (error) {
+      toast.error('Could not upload photo.', {
+        description: error instanceof Error ? error.message : 'Please try again.',
+      });
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const getCurrentDateTime = () => {
@@ -153,7 +171,7 @@ export function ReportScreen({ user, onSubmit, onCancel }: ReportScreenProps) {
           <input
             ref={cameraInputRef}
             type="file"
-            accept="image/*"
+            accept="image/jpeg,image/png,image/webp"
             capture="environment"
             className="hidden"
             onChange={handleImageSelected}
@@ -161,7 +179,7 @@ export function ReportScreen({ user, onSubmit, onCancel }: ReportScreenProps) {
           <input
             ref={uploadInputRef}
             type="file"
-            accept="image/*"
+            accept="image/jpeg,image/png,image/webp"
             className="hidden"
             onChange={handleImageSelected}
           />
@@ -185,7 +203,10 @@ export function ReportScreen({ user, onSubmit, onCancel }: ReportScreenProps) {
                   variant="destructive"
                   size="sm"
                   className="absolute top-2 right-2"
-                  onClick={() => setCapturedPhoto('')}
+                  onClick={() => {
+                    setCapturedPhoto('');
+                    setSelectedImage(null);
+                  }}
                 >
                   <X className="w-4 h-4" />
                 </Button>
@@ -364,10 +385,15 @@ export function ReportScreen({ user, onSubmit, onCancel }: ReportScreenProps) {
         <Button
           type="submit"
           className="w-full"
-          disabled={!capturedPhoto || !issueType}
+          disabled={!selectedImage || !issueType || isSubmitting || !user.isOnline}
         >
-          {user.isOnline ? t.submit : `${t.submit} (${t.savedOffline})`}
+          {isSubmitting ? 'Submitting...' : t.submit}
         </Button>
+        {!user.isOnline && (
+          <p className="text-center text-sm text-muted-foreground" role="status">
+            Connect to the internet to submit your report.
+          </p>
+        )}
       </form>
     </div>
   );

@@ -77,19 +77,21 @@ export interface User {
   isOnline: boolean;
 }
 
+const DEFAULT_USER: User = {
+  district: CITY,
+  area: 'Majestic / KR Market',
+  coordinates: CITY_CENTER,
+  language: 'english',
+  isOnline: true,
+};
+
 export type Screen = 'onboarding' | 'home' | 'report' | 'map' | 'profile' | 'analytics';
 
 export default function App() {
   const [isLoading, setIsLoading] = useState(true);
   const [isPostLocationLoading, setIsPostLocationLoading] = useState(false);
   const [currentScreen, setCurrentScreen] = useState<Screen>('onboarding');
-  const [user, setUser] = useState<User>({
-    district: CITY,
-    area: 'Majestic / KR Market',
-    coordinates: CITY_CENTER,
-    language: 'english',
-    isOnline: true
-  });
+  const [user, setUser] = useState<User>(DEFAULT_USER);
   const [reports, setReports] = useState<Report[]>(seedReports);
   const [selectedReport, setSelectedReport] = useState<Report | null>(null);
   const [hasCompletedOnboarding, setHasCompletedOnboarding] = useState(false);
@@ -127,8 +129,16 @@ export default function App() {
         }
         if (currentUser) {
           try {
-            const preferences = await getUserPreferences();
-            if (preferences && isActive) {
+            const preferences =
+              (await getUserPreferences()) ??
+              (await saveUserPreferences({
+                district: DEFAULT_USER.district,
+                area: DEFAULT_USER.area,
+                coordinates: DEFAULT_USER.coordinates,
+                language: DEFAULT_USER.language,
+                isOnline: DEFAULT_USER.isOnline,
+              }));
+            if (isActive) {
               setUser(prev => ({ ...prev, ...preferences }));
               setHasCompletedOnboarding(true);
               setCurrentScreen('home');

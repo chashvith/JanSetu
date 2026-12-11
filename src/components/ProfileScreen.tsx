@@ -8,7 +8,9 @@ import { Card } from './ui/card';
 import { Separator } from './ui/separator';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs';
 import { motion } from 'motion/react';
+import { toast } from 'sonner';
 import { Report, User as UserType } from '../App';
+import { BRAND } from '../brand';
 import { AuthUser } from '../utils/api';
 import { translations, languageOptions, Language } from './translations';
 import { TechShowcase } from './TechShowcase';
@@ -22,6 +24,100 @@ interface ProfileScreenProps {
   onToggleOnline: () => void;
   onReportAgain: () => void;
   onSignOut: () => void;
+}
+
+async function downloadResolutionAcknowledgment(report: Report): Promise<void> {
+  const { jsPDF } = await import('jspdf');
+  const pdf = new jsPDF();
+  const pageWidth = pdf.internal.pageSize.getWidth();
+  const pageHeight = pdf.internal.pageSize.getHeight();
+  const margin = 18;
+  const contentWidth = pageWidth - margin * 2;
+  const center = pageWidth / 2;
+
+  pdf.setProperties({
+    title: `JanSetu resolution acknowledgment - ${report.id}`,
+    subject: report.title,
+    author: BRAND.name,
+  });
+  pdf.setFillColor(248, 250, 252);
+  pdf.rect(0, 0, pageWidth, pageHeight, 'F');
+  pdf.setDrawColor(28, 83, 75);
+  pdf.setLineWidth(1);
+  pdf.roundedRect(12, 12, pageWidth - 24, pageHeight - 24, 4, 4, 'S');
+
+  pdf.setFillColor(28, 83, 75);
+  pdf.roundedRect(12, 12, pageWidth - 24, 42, 4, 4, 'F');
+  pdf.setTextColor(255, 255, 255);
+  pdf.setFont('helvetica', 'bold');
+  pdf.setFontSize(22);
+  pdf.text(BRAND.name, center, 31, { align: 'center' });
+  pdf.setFont('helvetica', 'normal');
+  pdf.setFontSize(10);
+  pdf.text(`${BRAND.city} civic reporting`, center, 42, { align: 'center' });
+
+  pdf.setTextColor(28, 83, 75);
+  pdf.setFont('helvetica', 'bold');
+  pdf.setFontSize(16);
+  pdf.text('RESOLUTION ACKNOWLEDGMENT', center, 72, { align: 'center' });
+  pdf.setTextColor(91, 103, 113);
+  pdf.setFont('helvetica', 'normal');
+  pdf.setFontSize(10);
+  pdf.text('A record of your civic report in JanSetu', center, 80, { align: 'center' });
+
+  const location = [report.street, report.ward, report.district]
+    .filter(Boolean)
+    .join(', ');
+  const fields = [
+    ['REPORT ID', report.id],
+    ['ISSUE', report.title],
+    ['CATEGORY', report.type],
+    ['LOCATION', location || BRAND.city],
+    ['STATUS', 'Marked resolved in JanSetu'],
+    ['GENERATED ON', new Date().toLocaleDateString()],
+  ];
+  let y = 101;
+  const labelWidth = 34;
+  const valueWidth = contentWidth - labelWidth;
+
+  fields.forEach(([label, value]) => {
+    pdf.setTextColor(91, 103, 113);
+    pdf.setFont('helvetica', 'bold');
+    pdf.setFontSize(8);
+    pdf.text(label, margin, y);
+
+    pdf.setTextColor(32, 41, 52);
+    pdf.setFont('helvetica', 'normal');
+    pdf.setFontSize(11);
+    const lines = pdf.splitTextToSize(value, valueWidth);
+    pdf.text(lines, margin + labelWidth, y);
+
+    const rowHeight = Math.max(12, lines.length * 6);
+    y += rowHeight + 8;
+    pdf.setDrawColor(225, 231, 236);
+    pdf.setLineWidth(0.3);
+    pdf.line(margin, y - 4, pageWidth - margin, y - 4);
+  });
+
+  pdf.setTextColor(91, 103, 113);
+  pdf.setFontSize(9);
+  pdf.text(
+    pdf.splitTextToSize(
+      'This acknowledgment confirms that the report is marked resolved in JanSetu. It is an app-generated record, not an official municipal certificate.',
+      contentWidth,
+    ),
+    margin,
+    Math.min(y + 5, pageHeight - 42),
+  );
+  pdf.setTextColor(28, 83, 75);
+  pdf.setFont('helvetica', 'bold');
+  pdf.setFontSize(10);
+  pdf.text('Thank you for contributing to your community.', center, pageHeight - 25, {
+    align: 'center',
+  });
+
+  const safeReportId = report.id.replace(/[^a-zA-Z0-9_-]/g, '-');
+  pdf.save(`jansetu-resolution-acknowledgment-${safeReportId}.pdf`);
 }
 
 
@@ -72,31 +168,12 @@ export function ProfileScreen({
     }
   };
 
-  const handleDownloadCertificate = (reportId: string) => {
-    // Generate a simple certificate download
-    const certificateData = `
-      SILIGURI MUNICIPAL CORPORATION
-      ISSUE RESOLUTION CERTIFICATE
-      
-      Report ID: ${reportId}
-      Issue Status: RESOLVED
-      Date: ${new Date().toLocaleDateString()}
-      
-      This certifies that the reported civic issue has been 
-      successfully resolved by the municipal authorities.
-      
-      Thank you for your civic participation.
-    `;
-    
-    const blob = new Blob([certificateData], { type: 'text/plain' });
-    const url = window.URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `certificate-${reportId}.txt`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    window.URL.revokeObjectURL(url);
+  const handleDownloadCertificate = (report: Report) => {
+    void downloadResolutionAcknowledgment(report).catch((error: unknown) => {
+      toast.error('Could not generate the acknowledgment PDF.', {
+        description: error instanceof Error ? error.message : 'Please try again.',
+      });
+    });
   };
 
   const handleReportAgain = (originalReport: Report) => {
@@ -339,15 +416,14 @@ export function ProfileScreen({
                         <div className="flex items-center gap-2 flex-wrap">
                           {report.status === 'resolved' && (
                             <>
-                              {/* Download Certificate Button */}
                               <Button
                                 variant="outline"
                                 size="sm"
                                 className="text-xs h-auto py-1 px-2 flex items-center gap-1"
-                                onClick={() => handleDownloadCertificate(report.id)}
+                                onClick={() => handleDownloadCertificate(report)}
                               >
                                 <Download className="w-3 h-3" />
-                                Download Certificate
+                                Download Acknowledgment
                               </Button>
                               
                               {/* Report Again Button */}

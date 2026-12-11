@@ -11,6 +11,7 @@ import { Report, User } from '../App';
 import { translations } from './translations';
 import { ImageWithFallback } from './figma/ImageWithFallback';
 import { analyzeImage, AIAnalysisResult } from '../utils/aiClassification';
+import { isInBengaluru, nearestArea } from '../utils/geo';
 import { VoiceRecorder } from './VoiceRecorder';
 import { toast } from 'sonner';
 import { uploadReportMedia } from '../utils/api';
@@ -31,6 +32,42 @@ const issueTypes = [
 ];
 
 const MAX_IMAGE_SIZE = 10 * 1024 * 1024;
+
+function getReportLocation(
+  fallbackCoordinates: User['coordinates'],
+  fallbackArea: string,
+): Promise<{ coordinates: User['coordinates']; area: string; fromCurrentLocation: boolean }> {
+  const fallback = {
+    coordinates: fallbackCoordinates,
+    area: fallbackArea,
+    fromCurrentLocation: false,
+  };
+  if (!navigator.geolocation) {
+    return Promise.resolve(fallback);
+  }
+
+  return new Promise(resolve => {
+    navigator.geolocation.getCurrentPosition(
+      position => {
+        const coordinates = {
+          lat: position.coords.latitude,
+          lng: position.coords.longitude,
+        };
+        if (!isInBengaluru(coordinates)) {
+          resolve(fallback);
+          return;
+        }
+        resolve({
+          coordinates,
+          area: nearestArea(coordinates).name,
+          fromCurrentLocation: true,
+        });
+      },
+      () => resolve(fallback),
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 },
+    );
+  });
+}
 
 export function ReportScreen({ user, onSubmit, onCancel }: ReportScreenProps) {
   const [capturedPhoto, setCapturedPhoto] = useState<string>('');
@@ -107,6 +144,10 @@ export function ReportScreen({ user, onSubmit, onCancel }: ReportScreenProps) {
 
     setIsSubmitting(true);
     try {
+      const location = await getReportLocation(user.coordinates, user.area);
+      if (!location.fromCurrentLocation) {
+        toast.warning('Could not get your current location. Using your saved area.');
+      }
       const imageUrl = await uploadReportMedia(selectedImage);
       const newReport: Omit<Report, 'id' | 'timestamp' | 'upvotes' | 'comments' | 'distance' | 'hasUserUpvoted'> = {
         title: aiAnalysis?.primaryIssue
@@ -116,12 +157,9 @@ export function ReportScreen({ user, onSubmit, onCancel }: ReportScreenProps) {
         imageUrl,
         media: [{ id: imageUrl, type: 'image', url: imageUrl }],
         district: user.district,
-        ward: user.area,
+        ward: location.area,
         street: 'Near your location',
-        coordinates: {
-          lat: user.coordinates.lat + (Math.random() - 0.5) * 0.01,
-          lng: user.coordinates.lng + (Math.random() - 0.5) * 0.01
-        },
+        coordinates: location.coordinates,
         aiTag: aiAnalysis?.primaryIssue || selectedIssueType?.aiTag || 'Unknown',
         aiConfidence: aiAnalysis?.confidence || Math.floor(Math.random() * 15) + 85,
         status: 'pending',

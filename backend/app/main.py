@@ -200,7 +200,6 @@ class ReportCreate(ApiModel):
     status: Literal["pending", "acknowledged", "submitted", "resolved"]
     severity: int = Field(ge=1, le=10)
     type: str
-    user_id: str | None = None
     is_tamper_detected: bool | None = None
     priority: Literal["high", "medium", "low"] | None = None
 
@@ -213,6 +212,7 @@ class ReportCreate(ApiModel):
 class Report(ReportCreate):
     id: str
     timestamp: datetime
+    user_id: str | None = None
     upvotes: int = 0
     comments: list[Comment] = Field(default_factory=list)
     distance: float = 0
@@ -974,17 +974,25 @@ def get_report(
 
 
 @app.post("/api/reports", response_model=Report, status_code=201)
-def create_report(report_data: ReportCreate) -> Report:
-    report = Report(
-        **report_data.model_dump(),
-        id=str(uuid4()),
-        timestamp=datetime.now(timezone.utc),
-        upvotes=0,
-        comments=[],
-        distance=0,
-        has_user_upvoted=False,
-    )
+def create_report(
+    report_data: ReportCreate,
+    authorization: Annotated[str | None, Header()] = None,
+) -> Report:
     with database_connection() as connection:
+        user = resolve_user(connection, authorization)
+        if user is None:
+            raise HTTPException(status_code=401, detail="Authentication required")
+
+        report = Report(
+            **report_data.model_dump(),
+            id=str(uuid4()),
+            timestamp=datetime.now(timezone.utc),
+            user_id=user.id,
+            upvotes=0,
+            comments=[],
+            distance=0,
+            has_user_upvoted=False,
+        )
         connection.execute(
             "INSERT INTO reports (id, created_at, payload) VALUES (?, ?, ?)",
             (report.id, report.timestamp.isoformat(), serialize_report(report)),

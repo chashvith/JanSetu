@@ -150,7 +150,10 @@ def test_seed_reports_are_available(client):
 
 
 def test_report_creation_upvote_and_comment_are_persisted(client, sent_emails):
-    headers, _ = create_account(client, sent_emails)
+    headers, user = create_account(client, sent_emails)
+    _, another_user = create_account(
+        client, sent_emails, email="other@example.com", display_name="Other Citizen"
+    )
     report_data = {
         "title": "New pothole",
         "description": "A pothole near the bus stop",
@@ -169,9 +172,16 @@ def test_report_creation_upvote_and_comment_are_persisted(client, sent_emails):
     embedded_image = {**report_data, "imageUrl": "data:image/png;base64,aGVsbG8="}
     assert client.post("/api/reports", json=embedded_image).status_code == 422
 
-    created = client.post("/api/reports", json=report_data)
+    assert client.post("/api/reports", json=report_data).status_code == 401
+
+    created = client.post(
+        "/api/reports",
+        json={**report_data, "userId": another_user["id"]},
+        headers=headers,
+    )
     assert created.status_code == 201
     report = created.json()
+    assert report["userId"] == user["id"]
     assert report["upvotes"] == 0
     assert report["comments"] == []
 
@@ -190,6 +200,7 @@ def test_report_creation_upvote_and_comment_are_persisted(client, sent_emails):
 
     fetched = client.get(f"/api/reports/{report['id']}")
     assert fetched.status_code == 200
+    assert fetched.json()["userId"] == user["id"]
     assert fetched.json()["upvotes"] == 1
     assert fetched.json()["comments"][0]["author"] == "City Citizen"
 

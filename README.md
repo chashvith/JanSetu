@@ -12,7 +12,7 @@ npm run build
 ```
 
 ## Backend
-The FastAPI service stores reports, comments, accounts, sessions, per-account upvotes, and each account's selected area, coordinates, language, and online/offline preference in PostgreSQL. Uploaded JPEG, PNG, and WebP images (maximum 10 MiB each) are stored in a public Supabase Storage bucket, and report payloads store their public URLs. Create a public bucket named `report-media` in Supabase Storage before uploading images. On first run the API creates its database tables and seeds the demo reports. Creating an account or signing in is required to upvote or comment; comments use the account's display name, and vote state is returned for the signed-in account. Passwords are hashed and bearer sessions expire after 30 days.
+The FastAPI service stores reports, comments, accounts, sessions, per-account upvotes, and each account's selected area, coordinates, language, and online/offline preference in PostgreSQL. Report submission requires a signed-in account, and the API assigns each report to that account; the profile's My Reports view shows only that user's reports. Uploaded JPEG, PNG, and WebP images (maximum 10 MiB each) are stored in a public Supabase Storage bucket, and report payloads store their public URLs. Create a public bucket named `report-media` in Supabase Storage before uploading images. On first run the API creates its database tables and seeds the demo reports. Signing in is also required to upvote or comment; comments use the account's display name, and vote state is returned for the signed-in account. Passwords are hashed and bearer sessions expire after 30 days.
 
 ```bash
 python3 -m venv .venv

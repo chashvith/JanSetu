@@ -1,10 +1,9 @@
-import React, { useState } from 'react';
-import { Settings, Globe, Wifi, WifiOff, Plus, User, MapPin, Calendar, Award, TrendingUp, Languages, Clock, Star, Download, RotateCcw, LogOut } from 'lucide-react';
+import React from 'react';
+import { Settings, Globe, Wifi, WifiOff, User, Languages, Clock, Star, Download, RotateCcw, LogOut } from 'lucide-react';
 import { Button } from './ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
 import { Switch } from './ui/switch';
 import { Badge } from './ui/badge';
-import { Card } from './ui/card';
 import { Separator } from './ui/separator';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs';
 import { motion } from 'motion/react';
@@ -181,93 +180,7 @@ export function ProfileScreen({
     onReportAgain();
   };
 
-  // Mock user reports (since we're using hardcoded data)
-  const userReports: Report[] = [
-    {
-      id: '101',
-      title: 'Broken streetlight near bus stop',
-      description: 'Streetlight has been non-functional for 3 days',
-      imageUrl: '/images/light-2.svg',
-      district: user.district,
-      ward: user.area,
-      street: 'Main Road',
-      coordinates: user.coordinates,
-      distance: 0.1,
-      timestamp: new Date(Date.now() - 24 * 60 * 60 * 1000),
-      aiTag: 'Streetlight',
-      aiConfidence: 94,
-      status: 'submitted',
-      upvotes: 15,
-      comments: [],
-      severity: 6,
-      type: 'Streetlight',
-      userId: 'current-user',
-      hasUserUpvoted: false
-    },
-    {
-      id: '102',
-      title: 'Garbage overflow in residential area',
-      description: 'Multiple garbage bins overflowing for past week',
-      imageUrl: '/images/garbage-2.svg',
-      district: user.district,
-      ward: user.area,
-      street: 'Colony Road',
-      coordinates: user.coordinates,
-      distance: 0.5,
-      timestamp: new Date(Date.now() - 72 * 60 * 60 * 1000),
-      aiTag: 'Garbage',
-      aiConfidence: 89,
-      status: 'resolved',
-      upvotes: 8,
-      comments: [],
-      severity: 7,
-      type: 'Garbage',
-      userId: 'current-user',
-      hasUserUpvoted: false
-    },
-    {
-      id: '103',
-      title: 'Pothole on main road',
-      description: 'Large pothole causing traffic issues',
-      imageUrl: '/images/road-1.svg',
-      district: user.district,
-      ward: user.area,
-      street: 'Highway Road',
-      coordinates: user.coordinates,
-      distance: 0.8,
-      timestamp: new Date(Date.now() - 48 * 60 * 60 * 1000),
-      aiTag: 'Road Infrastructure',
-      aiConfidence: 96,
-      status: 'acknowledged',
-      upvotes: 23,
-      comments: [],
-      severity: 8,
-      type: 'Road',
-      userId: 'current-user',
-      hasUserUpvoted: false
-    },
-    {
-      id: '104',
-      title: 'Water supply disruption',
-      description: 'No water supply for 2 days in the area',
-      imageUrl: '/images/water-2.svg',
-      district: user.district,
-      ward: user.area,
-      street: 'Residential Complex',
-      coordinates: user.coordinates,
-      distance: 1.2,
-      timestamp: new Date(Date.now() - 96 * 60 * 60 * 1000),
-      aiTag: 'Water Supply',
-      aiConfidence: 92,
-      status: 'resolved',
-      upvotes: 31,
-      comments: [],
-      severity: 9,
-      type: 'Water',
-      userId: 'current-user',
-      hasUserUpvoted: false
-    }
-  ];
+  const userReports = reports;
 
   return (
     <div className="min-h-screen bg-background">

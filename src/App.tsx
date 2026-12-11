@@ -466,7 +466,7 @@ export default function App() {
             
             {currentScreen === 'profile' && (
               <ProfileScreen 
-                reports={reports.filter(r => r.userId === 'current-user')}
+                reports={reports.filter(report => report.userId === authUser.id)}
                 user={user}
                 authUser={authUser}
                 onLanguageChange={handleLanguageChange}

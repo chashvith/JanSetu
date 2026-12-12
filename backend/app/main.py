@@ -13,27 +13,34 @@ from email.message import EmailMessage
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import quote, urlencode, urlsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
+from dotenv import load_dotenv
 from fastapi import (
+    Depends,
     FastAPI,
     File,
+    Form,
     Header,
     HTTPException,
     Path as PathParam,
+    Query,
     Response,
     UploadFile,
 )
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import Connection, Engine, MappingResult, RowMapping
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.engine.url import make_url
+from sqlalchemy.exc import ArgumentError, IntegrityError
 
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
+load_dotenv(ROOT_DIR / ".env")
 DEFAULT_MEDIA_DIR = ROOT_DIR / "backend" / "data" / "media"
 SEED_REPORTS_PATH = Path(__file__).with_name("seed_reports.json")
 MAX_MEDIA_SIZE = 10 * 1024 * 1024
@@ -53,7 +60,6 @@ MEDIA_TYPES = {
 MEDIA_FILENAME_PATTERN = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(jpg|png|webp)$"
 )
-DEFAULT_DATABASE_URL = "postgresql+psycopg://localhost/jansetu"
 _engine: Engine | None = None
 _engine_url: str | None = None
 
@@ -110,6 +116,8 @@ class UserIdentity(ApiModel):
     id: str
     display_name: str
     email: str
+    role: Literal["citizen", "staff", "admin"] = "citizen"
+    department: Literal["GBA", "BSWML", "BESCOM", "BWSSB", "SWD"] | None = None
 
 
 class UserPreferences(ApiModel):
@@ -160,7 +168,12 @@ class AuthLogin(ApiModel):
 
 class AuthResponse(ApiModel):
     access_token: str
+    refresh_token: str | None = None
     user: UserIdentity
+
+
+class AuthRefreshRequest(ApiModel):
+    refresh_token: Annotated[str, Field(min_length=10, max_length=4096)]
 
 
 class VerificationNotice(ApiModel):
@@ -197,7 +210,7 @@ class ReportCreate(ApiModel):
     coordinates: Coordinates
     ai_tag: str
     ai_confidence: int = Field(ge=0, le=100)
-    status: Literal["pending", "acknowledged", "submitted", "resolved"]
+    status: Literal["pending", "acknowledged", "in_progress", "resolved"]
     severity: int = Field(ge=1, le=10)
     type: str
     is_tamper_detected: bool | None = None
@@ -208,6 +221,11 @@ class ReportCreate(ApiModel):
     def image_url_must_be_a_media_url(cls, value: str) -> str:
         return validate_media_url(value)
 
+    @field_validator("status", mode="before")
+    @classmethod
+    def normalize_legacy_status(cls, value: object) -> object:
+        return "in_progress" if value == "submitted" else value
+
 
 class Report(ReportCreate):
     id: str
@@ -217,6 +235,62 @@ class Report(ReportCreate):
     comments: list[Comment] = Field(default_factory=list)
     distance: float = 0
     has_user_upvoted: bool = False
+    assigned_to: str | None = None
+    resolved_at: datetime | None = None
+    resolution_note: str | None = None
+    resolution_image_url: str | None = None
+
+
+class ReportStatusUpdate(ApiModel):
+    status: Literal["pending", "acknowledged", "in_progress", "resolved"]
+    note: Annotated[str | None, Field(max_length=2000)] = None
+
+
+class ReportResolution(ApiModel):
+    note: Annotated[str, Field(min_length=1, max_length=2000)]
+
+
+class ReportAssignment(ApiModel):
+    assigned_to: UUID | None
+
+
+class ReportEvent(ApiModel):
+    id: UUID
+    report_id: str
+    actor_id: UUID
+    action: str
+    old_status: str | None = None
+    new_status: str | None = None
+    note: str | None = None
+    created_at: datetime
+
+
+class AdminReportDetail(ApiModel):
+    report: Report
+    events: list[ReportEvent]
+
+
+class AdminReportPage(ApiModel):
+    items: list[Report]
+    page: int
+    page_size: int
+    total: int
+
+
+class AdminStats(ApiModel):
+    open_count: int
+    resolved_count: int
+    average_resolution_hours: float | None
+    by_area: dict[str, int]
+    by_type: dict[str, int]
+    sla_breaches: int
+
+
+class StaffMember(ApiModel):
+    id: str
+    display_name: str
+    email: str
+    department: Literal["GBA", "BSWML", "BESCOM", "BWSSB", "SWD"]
 
 
 class CommentCreate(ApiModel):
@@ -273,7 +347,35 @@ def supabase_storage_settings() -> tuple[str, str, str]:
 
 
 def database_url() -> str:
-    return os.environ.get("JANSETU_DATABASE_URL", DEFAULT_DATABASE_URL)
+    url = os.environ.get("JANSETU_DATABASE_URL", "").strip()
+    if not url:
+        raise RuntimeError(
+            "JANSETU_DATABASE_URL is required. Set it in the repository-root "
+            ".env or backend environment; for Supabase use "
+            "postgresql+psycopg:// with ?sslmode=require."
+        )
+
+    # SQLite is used by the automated test suite; deployed databases must use
+    # the psycopg 3 PostgreSQL driver and require TLS.
+    if url.startswith("sqlite:"):
+        return url
+    if not url.startswith("postgresql+psycopg://"):
+        raise RuntimeError(
+            "JANSETU_DATABASE_URL must start with "
+            "'postgresql+psycopg://' for PostgreSQL."
+        )
+
+    try:
+        parsed_url = make_url(url)
+    except ArgumentError:
+        raise RuntimeError(
+            "JANSETU_DATABASE_URL is not a valid SQLAlchemy URL."
+        ) from None
+    if parsed_url.query.get("sslmode") != "require":
+        raise RuntimeError(
+            "JANSETU_DATABASE_URL must include ?sslmode=require for Supabase."
+        )
+    return url
 
 
 @contextmanager
@@ -330,10 +432,39 @@ def initialize_database() -> None:
             CREATE TABLE IF NOT EXISTS reports (
                 id TEXT PRIMARY KEY,
                 created_at TEXT NOT NULL,
-                payload TEXT NOT NULL
+                payload TEXT NOT NULL,
+                user_id TEXT,
+                status TEXT NOT NULL DEFAULT 'pending',
+                type TEXT,
+                ward TEXT,
+                title TEXT,
+                priority TEXT,
+                upvote_count INTEGER NOT NULL DEFAULT 0,
+                assigned_to TEXT,
+                resolved_at TEXT,
+                resolution_note TEXT,
+                resolution_image_url TEXT
             )
             """
         )
+        report_columns = {
+            "user_id": "TEXT",
+            "status": "TEXT NOT NULL DEFAULT 'pending'",
+            "type": "TEXT",
+            "ward": "TEXT",
+            "title": "TEXT",
+            "priority": "TEXT",
+            "upvote_count": "INTEGER NOT NULL DEFAULT 0",
+            "assigned_to": "TEXT",
+            "resolved_at": "TEXT",
+            "resolution_note": "TEXT",
+            "resolution_image_url": "TEXT",
+        }
+        for column_name, column_definition in report_columns.items():
+            if not connection.has_column("reports", column_name):
+                connection.execute(
+                    f"ALTER TABLE reports ADD COLUMN {column_name} {column_definition}"
+                )
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS users (
@@ -393,6 +524,54 @@ def initialize_database() -> None:
             )
             """
         )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS profiles (
+                id TEXT PRIMARY KEY,
+                email TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'citizen',
+                department TEXT,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS comments (
+                id TEXT PRIMARY KEY,
+                report_id TEXT NOT NULL REFERENCES reports(id),
+                user_id TEXT,
+                author TEXT NOT NULL,
+                text TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS upvotes (
+                report_id TEXT NOT NULL REFERENCES reports(id),
+                user_id TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (report_id, user_id)
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS report_events (
+                id TEXT PRIMARY KEY,
+                report_id TEXT NOT NULL REFERENCES reports(id),
+                actor_id TEXT NOT NULL,
+                action TEXT NOT NULL,
+                old_status TEXT,
+                new_status TEXT,
+                note TEXT,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
         report_count = connection.execute(
             "SELECT COUNT(*) AS count FROM reports"
         ).fetchone()["count"]
@@ -410,9 +589,39 @@ def initialize_database() -> None:
                 comment["timestamp"] = now.isoformat()
             report = Report.model_validate(seed)
             connection.execute(
-                "INSERT INTO reports (id, created_at, payload) VALUES (?, ?, ?)",
-                (report.id, report.timestamp.isoformat(), serialize_report(report)),
+                """
+                INSERT INTO reports
+                    (id, created_at, payload, status, type, ward, title, priority, upvote_count)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    report.id,
+                    report.timestamp.isoformat(),
+                    serialize_report(report),
+                    report.status,
+                    report.type,
+                    report.ward,
+                    report.title,
+                    report.priority,
+                    report.upvotes,
+                ),
             )
+            for comment in report.comments:
+                connection.execute(
+                    """
+                    INSERT INTO comments
+                        (id, report_id, user_id, author, text, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        comment.id,
+                        report.id,
+                        comment.user_id,
+                        comment.author,
+                        comment.text,
+                        comment.timestamp.isoformat(),
+                    ),
+                )
 
 
 def get_report_or_404(
@@ -436,6 +645,134 @@ def hash_password(password: str, salt: bytes) -> str:
 
 def token_digest(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def supabase_auth_settings() -> tuple[str, str]:
+    project_url = (
+        os.environ.get("JANSETU_SUPABASE_URL")
+        or os.environ.get("SUPABASE_URL", "")
+    ).strip().rstrip("/")
+    anon_key = (
+        os.environ.get("JANSETU_SUPABASE_ANON_KEY")
+        or os.environ.get("SUPABASE_ANON_KEY")
+        or os.environ.get("SUPABASE_PUBLISHABLE_KEY")
+        or ""
+    ).strip()
+    parsed_url = urlsplit(project_url)
+    if parsed_url.scheme != "https" or not parsed_url.netloc or not anon_key:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Supabase Auth is not configured. Set SUPABASE_URL and "
+                "SUPABASE_ANON_KEY."
+            ),
+        )
+    return f"{parsed_url.scheme}://{parsed_url.netloc}", anon_key
+
+
+def supabase_auth_request(
+    method: str,
+    path: str,
+    *,
+    access_token: str | None = None,
+    body: dict[str, object] | None = None,
+    params: dict[str, str] | None = None,
+) -> dict[str, object]:
+    project_url, anon_key = supabase_auth_settings()
+    headers = {"apikey": anon_key}
+    if access_token is not None:
+        headers["Authorization"] = f"Bearer {access_token}"
+    try:
+        result = httpx.request(
+            method,
+            f"{project_url}/auth/v1/{path.lstrip('/')}",
+            headers=headers,
+            json=body,
+            params=params,
+            timeout=10,
+        )
+    except httpx.RequestError as error:
+        raise HTTPException(
+            status_code=503, detail="Could not reach Supabase Auth"
+        ) from error
+
+    if result.status_code >= 400:
+        try:
+            error_body = result.json()
+        except ValueError:
+            error_body = {}
+        detail = (
+            error_body.get("msg")
+            or error_body.get("message")
+            or error_body.get("error_description")
+            or "Supabase Auth request failed"
+        )
+        status_code = result.status_code
+        if status_code == 400 and path.startswith("token"):
+            status_code = 401
+        raise HTTPException(status_code=status_code, detail=str(detail))
+    try:
+        value = result.json()
+    except ValueError as error:
+        raise HTTPException(
+            status_code=502, detail="Supabase Auth returned an invalid response"
+        ) from error
+    if not isinstance(value, dict):
+        raise HTTPException(
+            status_code=502, detail="Supabase Auth returned an invalid response"
+        )
+    return value
+
+
+def user_from_auth_response(
+    auth_user: dict[str, object],
+    *,
+    access_token: str | None = None,
+    refresh_token: str | None = None,
+) -> AuthResponse:
+    user_id = auth_user.get("id")
+    email = auth_user.get("email")
+    metadata = auth_user.get("user_metadata")
+    display_name = (
+        metadata.get("display_name")
+        if isinstance(metadata, dict)
+        else None
+    )
+    if not isinstance(user_id, str) or not isinstance(email, str):
+        raise HTTPException(
+            status_code=502, detail="Supabase Auth returned an invalid user"
+        )
+    identity = UserIdentity(
+        id=user_id,
+        display_name=display_name if isinstance(display_name, str) else email,
+        email=email,
+    )
+    return AuthResponse(
+        access_token=access_token or "",
+        refresh_token=refresh_token,
+        user=identity,
+    )
+
+
+def enrich_auth_response(auth_response: AuthResponse) -> AuthResponse:
+    with database_connection() as connection:
+        profile = connection.execute(
+            "SELECT display_name, role, department FROM profiles WHERE id = ?",
+            (auth_response.user.id,),
+        ).fetchone()
+    if profile is None:
+        return auth_response
+    return auth_response.model_copy(
+        update={
+            "user": auth_response.user.model_copy(
+                update={
+                    "display_name": profile["display_name"],
+                    "role": profile["role"],
+                    "department": profile["department"],
+                }
+            )
+        }
+    )
 
 
 def smtp_settings() -> tuple[str, int, str, str | None, str | None, bool]:
@@ -546,27 +883,59 @@ def resolve_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    auth_user = supabase_auth_request(
+        "GET", "user", access_token=token.strip()
+    )
+    user_id = auth_user.get("id")
+    email = auth_user.get("email")
+    if not isinstance(user_id, str) or not isinstance(email, str):
+        raise HTTPException(status_code=401, detail="Invalid or expired session")
     row = connection.execute(
-        """
-        SELECT users.id, users.display_name, users.email
-        FROM sessions
-        JOIN users ON users.id = sessions.user_id
-        WHERE sessions.token_hash = ? AND sessions.expires_at > ?
-        """,
-        (
-            token_digest(token.strip()),
-            datetime.now(timezone.utc).isoformat(),
-        ),
+        "SELECT display_name, role, department FROM profiles WHERE id = ?",
+        (user_id,),
     ).fetchone()
     if row is None:
+        raise HTTPException(status_code=403, detail="User profile is not provisioned")
+    return UserIdentity(
+        id=user_id,
+        display_name=row["display_name"],
+        email=email,
+        role=row["role"],
+        department=row["department"],
+    )
+
+
+bearer_scheme = HTTPBearer(auto_error=False)
+
+
+def get_current_user(
+    credentials: Annotated[
+        HTTPAuthorizationCredentials | None, Depends(bearer_scheme)
+    ],
+) -> UserIdentity:
+    authorization = (
+        f"Bearer {credentials.credentials}" if credentials is not None else None
+    )
+    with database_connection() as connection:
+        user = resolve_user(connection, authorization)
+    if user is None:
         raise HTTPException(
             status_code=401,
-            detail="Invalid or expired session",
+            detail="Authentication required",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    return UserIdentity(
-        id=row["id"], display_name=row["display_name"], email=row["email"]
-    )
+    return user
+
+
+def require_role(*roles: str):
+    def role_dependency(
+        user: Annotated[UserIdentity, Depends(get_current_user)],
+    ) -> UserIdentity:
+        if user.role not in roles:
+            raise HTTPException(status_code=403, detail="Insufficient permissions")
+        return user
+
+    return role_dependency
 
 
 def create_session(
@@ -587,7 +956,7 @@ def report_for_user(
     has_user_upvoted = False
     if user is not None:
         has_user_upvoted = connection.execute(
-            "SELECT 1 FROM report_upvotes WHERE report_id = ? AND user_id = ?",
+            "SELECT 1 FROM upvotes WHERE report_id = ? AND user_id = ?",
             (report.id, user.id),
         ).fetchone() is not None
     return report.model_copy(update={"has_user_upvoted": has_user_upvoted})
@@ -626,95 +995,64 @@ def health() -> dict[str, str]:
 def register(
     auth_data: AuthRegister, response: Response
 ) -> AuthResponse | VerificationNotice:
-    salt = secrets.token_bytes(16)
-    user = UserIdentity(
-        id=str(uuid4()),
-        display_name=auth_data.display_name,
-        email=auth_data.email,
+    frontend_url = os.environ.get(
+        "JANSETU_FRONTEND_URL", "http://localhost:3000"
+    ).rstrip("/")
+    auth_result = supabase_auth_request(
+        "POST",
+        "signup",
+        body={
+            "email": auth_data.email,
+            "password": auth_data.password,
+            "data": {"display_name": auth_data.display_name},
+        },
+        params={"redirect_to": frontend_url},
     )
-    verification_required = email_verification_enabled()
-    verification_token: str | None = None
-    auth_response: AuthResponse | None = None
-    with database_connection() as connection:
-        existing_user = connection.execute(
-            "SELECT 1 FROM users WHERE email = ?", (user.email,)
-        ).fetchone()
-        if existing_user is not None:
-            raise HTTPException(
-                status_code=409, detail="An account with this email already exists"
-            )
-        if verification_required:
-            smtp_settings()
-        try:
-            connection.execute(
-                """
-                INSERT INTO users
-                    (id, email, display_name, password_salt, password_hash, created_at, email_verified)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    user.id,
-                    user.email,
-                    user.display_name,
-                    salt.hex(),
-                    hash_password(auth_data.password, salt),
-                    datetime.now(timezone.utc).isoformat(),
-                    not verification_required,
-                ),
-            )
-            if verification_required:
-                verification_token = issue_email_verification(connection, user.id)
-            else:
-                auth_response = create_session(connection, user)
-        except IntegrityError as error:
-            raise HTTPException(
-                status_code=409, detail="An account with this email already exists"
-            ) from error
-    if verification_token is not None:
-        send_verification_email(user.email, verification_token)
+    access_token = auth_result.get("access_token")
+    auth_user = auth_result.get("user")
+    if not isinstance(auth_user, dict):
+        auth_user = auth_result
+    if not isinstance(access_token, str) or not access_token:
         response.status_code = 202
         return VerificationNotice(
-            email=user.email,
+            email=auth_data.email,
             message="Check your email for a link to verify your JanSetu account.",
         )
-    if auth_response is None:
-        raise RuntimeError("Account registration did not produce a response")
-    return auth_response
+    return enrich_auth_response(
+        user_from_auth_response(
+            auth_user,
+            access_token=access_token,
+            refresh_token=(
+                auth_result.get("refresh_token")
+                if isinstance(auth_result.get("refresh_token"), str)
+                else None
+            ),
+        )
+    )
 
 
 @app.post("/api/auth/verify-email", response_model=AuthResponse)
 def verify_email(token_request: EmailTokenRequest) -> AuthResponse:
-    with database_connection() as connection:
-        row = connection.execute(
-            """
-            SELECT users.id, users.display_name, users.email
-            FROM email_verification_tokens
-            JOIN users ON users.id = email_verification_tokens.user_id
-            WHERE email_verification_tokens.token_hash = ?
-                AND email_verification_tokens.expires_at > ?
-                AND users.email_verified = FALSE
-            """
-            + connection.for_update("email_verification_tokens"),
-            (
-                token_digest(token_request.token),
-                datetime.now(timezone.utc).isoformat(),
+    auth_result = supabase_auth_request(
+        "POST",
+        "verify",
+        body={"token_hash": token_request.token, "type": "signup"},
+    )
+    auth_user = auth_result.get("user")
+    access_token = auth_result.get("access_token")
+    if not isinstance(auth_user, dict) or not isinstance(access_token, str):
+        raise HTTPException(status_code=502, detail="Supabase Auth returned an invalid response")
+    return enrich_auth_response(
+        user_from_auth_response(
+            auth_user,
+            access_token=access_token,
+            refresh_token=(
+                auth_result.get("refresh_token")
+                if isinstance(auth_result.get("refresh_token"), str)
+                else None
             ),
-        ).fetchone()
-        if row is None:
-            raise HTTPException(
-                status_code=400, detail="Verification link is invalid or expired"
-            )
-
-        connection.execute(
-            "UPDATE users SET email_verified = TRUE WHERE id = ?", (row["id"],)
         )
-        connection.execute(
-            "DELETE FROM email_verification_tokens WHERE user_id = ?", (row["id"],)
-        )
-        user = UserIdentity(
-            id=row["id"], display_name=row["display_name"], email=row["email"]
-        )
-        return create_session(connection, user)
+    )
 
 
 @app.post(
@@ -726,77 +1064,67 @@ def resend_verification(
     request_data: ResendVerificationRequest,
 ) -> VerificationNotice:
     email = request_data.email
-    verification_token: str | None = None
-    with database_connection() as connection:
-        user = connection.execute(
-            "SELECT id, email_verified FROM users WHERE email = ?", (email,)
-        ).fetchone()
-        if user is not None and not user["email_verified"]:
-            previous = connection.execute(
-                """
-                SELECT created_at FROM email_verification_tokens
-                WHERE user_id = ?
-                """,
-                (user["id"],),
-            ).fetchone()
-            last_sent = (
-                datetime.fromisoformat(previous["created_at"])
-                if previous is not None
-                else None
-            )
-            now = datetime.now(timezone.utc)
-            if last_sent is None or now - last_sent >= EMAIL_RESEND_INTERVAL:
-                smtp_settings()
-                verification_token = issue_email_verification(connection, user["id"])
-
-    if user is not None and not user["email_verified"] and verification_token is not None:
-        send_verification_email(email, verification_token)
+    supabase_auth_request(
+        "POST", "resend", body={"type": "signup", "email": email}
+    )
     return VerificationNotice(
         email=email,
-        message=(
-            "If this address has a pending account, a verification link will be sent. "
-            "Please wait one minute before requesting another."
-        ),
+        message="If this address has a pending account, a verification link will be sent.",
     )
 
 
 @app.post("/api/auth/login", response_model=AuthResponse)
 def login(auth_data: AuthLogin) -> AuthResponse:
-    with database_connection() as connection:
-        row = connection.execute(
-            """
-            SELECT id, email, display_name, password_salt, password_hash, email_verified
-            FROM users WHERE email = ?
-            """,
-            (auth_data.email,),
-        ).fetchone()
-        if row is None:
-            raise HTTPException(status_code=401, detail="Invalid email or password")
-
-        salt = bytes.fromhex(row["password_salt"])
-        password_hash = hash_password(auth_data.password, salt)
-        if not hmac.compare_digest(password_hash, row["password_hash"]):
-            raise HTTPException(status_code=401, detail="Invalid email or password")
-        if email_verification_enabled() and not row["email_verified"]:
-            raise HTTPException(
-                status_code=403,
-                detail="Verify your email address before signing in.",
-            )
-
-        user = UserIdentity(
-            id=row["id"], display_name=row["display_name"], email=row["email"]
+    auth_result = supabase_auth_request(
+        "POST",
+        "token",
+        body={"email": auth_data.email, "password": auth_data.password},
+        params={"grant_type": "password"},
+    )
+    auth_user = auth_result.get("user")
+    access_token = auth_result.get("access_token")
+    if not isinstance(auth_user, dict) or not isinstance(access_token, str):
+        raise HTTPException(status_code=502, detail="Supabase Auth returned an invalid response")
+    return enrich_auth_response(
+        user_from_auth_response(
+            auth_user,
+            access_token=access_token,
+            refresh_token=(
+                auth_result.get("refresh_token")
+                if isinstance(auth_result.get("refresh_token"), str)
+                else None
+            ),
         )
-        return create_session(connection, user)
+    )
+
+
+@app.post("/api/auth/refresh", response_model=AuthResponse)
+def refresh_auth_session(request_data: AuthRefreshRequest) -> AuthResponse:
+    auth_result = supabase_auth_request(
+        "POST",
+        "token",
+        body={"refresh_token": request_data.refresh_token},
+        params={"grant_type": "refresh_token"},
+    )
+    auth_user = auth_result.get("user")
+    access_token = auth_result.get("access_token")
+    if not isinstance(auth_user, dict) or not isinstance(access_token, str):
+        raise HTTPException(status_code=502, detail="Supabase Auth returned an invalid response")
+    return enrich_auth_response(
+        user_from_auth_response(
+            auth_user,
+            access_token=access_token,
+            refresh_token=(
+                auth_result.get("refresh_token")
+                if isinstance(auth_result.get("refresh_token"), str)
+                else None
+            ),
+        )
+    )
 
 
 @app.get("/api/auth/me", response_model=UserIdentity)
-def get_current_user(
-    authorization: Annotated[str | None, Header()] = None,
-) -> UserIdentity:
-    with database_connection() as connection:
-        user = resolve_user(connection, authorization)
-    if user is None:
-        raise HTTPException(status_code=401, detail="Authentication required")
+def auth_me(user: Annotated[UserIdentity, Depends(get_current_user)]) -> UserIdentity:
     return user
 
 
@@ -863,39 +1191,17 @@ def save_user_preferences(
 
 @app.post("/api/auth/logout", status_code=204)
 def logout(authorization: Annotated[str | None, Header()] = None) -> None:
-    with database_connection() as connection:
-        user = resolve_user(connection, authorization)
-        if user is None:
-            raise HTTPException(status_code=401, detail="Authentication required")
-        _, _, token = authorization.partition(" ")
-        connection.execute(
-            "DELETE FROM sessions WHERE token_hash = ?", (token_digest(token.strip()),)
-        )
+    if authorization is None:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    scheme, separator, token = authorization.partition(" ")
+    if scheme.lower() != "bearer" or not separator or not token.strip():
+        raise HTTPException(status_code=401, detail="Authentication required")
+    supabase_auth_request("POST", "logout", access_token=token.strip())
 
 
-@app.post("/api/media", response_model=MediaUploadResponse, status_code=201)
-def upload_media(
-    file: UploadFile = File(...),
-    authorization: Annotated[str | None, Header()] = None,
-) -> MediaUploadResponse:
-    with database_connection() as connection:
-        user = resolve_user(connection, authorization)
-        if user is None:
-            raise HTTPException(status_code=401, detail="Authentication required")
-
-    media_type = file.content_type
-    if media_type not in MEDIA_TYPES:
-        raise HTTPException(status_code=415, detail="Only JPEG, PNG, and WebP images are allowed")
-
-    content = file.file.read(MAX_MEDIA_SIZE + 1)
-    if len(content) > MAX_MEDIA_SIZE:
-        raise HTTPException(status_code=413, detail="Image must be 10 MiB or smaller")
-
-    extension, is_valid_image = MEDIA_TYPES[media_type]
-    if not is_valid_image(content):
-        raise HTTPException(status_code=415, detail="Uploaded file does not match its image type")
-
+def upload_image_to_supabase(content: bytes, media_type: str) -> str:
     project_url, service_key, bucket = supabase_storage_settings()
+    extension = MEDIA_TYPES[media_type][0]
     filename = f"{uuid4()}{extension}"
     storage_path = f"{quote(bucket, safe='')}/{filename}"
     storage_url = f"{project_url}/storage/v1/object/{storage_path}"
@@ -926,9 +1232,32 @@ def upload_media(
         raise HTTPException(
             status_code=502, detail="Could not reach Supabase Storage"
         ) from error
+    return f"{project_url}/storage/v1/object/public/{storage_path}"
 
-    public_url = f"{project_url}/storage/v1/object/public/{storage_path}"
-    return MediaUploadResponse(url=public_url)
+
+@app.post("/api/media", response_model=MediaUploadResponse, status_code=201)
+def upload_media(
+    file: UploadFile = File(...),
+    authorization: Annotated[str | None, Header()] = None,
+) -> MediaUploadResponse:
+    with database_connection() as connection:
+        user = resolve_user(connection, authorization)
+        if user is None:
+            raise HTTPException(status_code=401, detail="Authentication required")
+
+    media_type = file.content_type
+    if media_type not in MEDIA_TYPES:
+        raise HTTPException(status_code=415, detail="Only JPEG, PNG, and WebP images are allowed")
+
+    content = file.file.read(MAX_MEDIA_SIZE + 1)
+    if len(content) > MAX_MEDIA_SIZE:
+        raise HTTPException(status_code=413, detail="Image must be 10 MiB or smaller")
+
+    extension, is_valid_image = MEDIA_TYPES[media_type]
+    if not is_valid_image(content):
+        raise HTTPException(status_code=415, detail="Uploaded file does not match its image type")
+
+    return MediaUploadResponse(url=upload_image_to_supabase(content, media_type))
 
 
 @app.get("/api/media/{filename}")
@@ -984,7 +1313,8 @@ def create_report(
             raise HTTPException(status_code=401, detail="Authentication required")
 
         report = Report(
-            **report_data.model_dump(),
+            **report_data.model_dump(exclude={"status"}),
+            status="pending",
             id=str(uuid4()),
             timestamp=datetime.now(timezone.utc),
             user_id=user.id,
@@ -994,8 +1324,23 @@ def create_report(
             has_user_upvoted=False,
         )
         connection.execute(
-            "INSERT INTO reports (id, created_at, payload) VALUES (?, ?, ?)",
-            (report.id, report.timestamp.isoformat(), serialize_report(report)),
+            """
+            INSERT INTO reports
+                (id, created_at, payload, user_id, status, type, ward, title, priority, upvote_count)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                report.id,
+                report.timestamp.isoformat(),
+                serialize_report(report),
+                user.id,
+                report.status,
+                report.type,
+                report.ward,
+                report.title,
+                report.priority,
+                report.upvotes,
+            ),
         )
     return report
 
@@ -1011,18 +1356,18 @@ def toggle_upvote(
             raise HTTPException(status_code=401, detail="Authentication required")
         report = get_report_or_404(connection, report_id, lock=True)
         existing_vote = connection.execute(
-            "SELECT 1 FROM report_upvotes WHERE report_id = ? AND user_id = ?",
+            "SELECT 1 FROM upvotes WHERE report_id = ? AND user_id = ?",
             (report_id, user.id),
         ).fetchone()
         is_upvoted = existing_vote is None
         if is_upvoted:
             connection.execute(
-                "INSERT INTO report_upvotes (report_id, user_id) VALUES (?, ?)",
-                (report_id, user.id),
+                "INSERT INTO upvotes (report_id, user_id, created_at) VALUES (?, ?, ?)",
+                (report_id, user.id, datetime.now(timezone.utc).isoformat()),
             )
         else:
             connection.execute(
-                "DELETE FROM report_upvotes WHERE report_id = ? AND user_id = ?",
+                "DELETE FROM upvotes WHERE report_id = ? AND user_id = ?",
                 (report_id, user.id),
             )
         updated = report.model_copy(
@@ -1032,8 +1377,8 @@ def toggle_upvote(
             }
         )
         connection.execute(
-            "UPDATE reports SET payload = ? WHERE id = ?",
-            (serialize_report(updated), report_id),
+            "UPDATE reports SET payload = ?, upvote_count = ? WHERE id = ?",
+            (serialize_report(updated), updated.upvotes, report_id),
         )
     return updated
 
@@ -1065,7 +1410,351 @@ def add_comment(
         report = report_for_user(connection, report, user)
         updated = report.model_copy(update={"comments": [*report.comments, comment]})
         connection.execute(
+            """
+            INSERT INTO comments (id, report_id, user_id, author, text, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                comment.id,
+                report.id,
+                user.id,
+                comment.author,
+                comment.text,
+                comment.timestamp.isoformat(),
+            ),
+        )
+        connection.execute(
             "UPDATE reports SET payload = ? WHERE id = ?",
             (serialize_report(updated), report_id),
         )
     return updated
+
+
+def report_department(issue_type: str) -> str:
+    return {
+        "garbage": "BSWML",
+        "streetlight": "BESCOM",
+        "water": "BWSSB",
+        "drainage": "SWD",
+    }.get(issue_type.lower(), "GBA")
+
+
+def require_report_department(report: Report, user: UserIdentity) -> None:
+    if user.role == "staff" and report_department(report.type) != user.department:
+        raise HTTPException(status_code=404, detail="Report not found")
+
+
+def save_admin_report(connection: DatabaseConnection, report: Report) -> None:
+    connection.execute(
+        """
+        UPDATE reports
+        SET payload = ?, status = ?, type = ?, ward = ?, title = ?, priority = ?,
+            upvote_count = ?, assigned_to = ?, resolved_at = ?, resolution_note = ?,
+            resolution_image_url = ?
+        WHERE id = ?
+        """,
+        (
+            serialize_report(report),
+            report.status,
+            report.type,
+            report.ward,
+            report.title,
+            report.priority,
+            report.upvotes,
+            report.assigned_to,
+            report.resolved_at.isoformat() if report.resolved_at else None,
+            report.resolution_note,
+            report.resolution_image_url,
+            report.id,
+        ),
+    )
+
+
+def add_report_event(
+    connection: DatabaseConnection,
+    *,
+    report: Report,
+    actor: UserIdentity,
+    action: str,
+    old_status: str | None,
+    new_status: str | None,
+    note: str | None,
+) -> None:
+    connection.execute(
+        """
+        INSERT INTO report_events
+            (id, report_id, actor_id, action, old_status, new_status, note, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            str(uuid4()),
+            report.id,
+            actor.id,
+            action,
+            old_status,
+            new_status,
+            note,
+            datetime.now(timezone.utc).isoformat(),
+        ),
+    )
+
+
+@app.get("/api/admin/reports", response_model=AdminReportPage)
+def list_admin_reports(
+    user: Annotated[UserIdentity, Depends(require_role("staff", "admin"))],
+    status: Literal["pending", "acknowledged", "in_progress", "resolved"] | None = None,
+    issue_type: Annotated[str | None, Query(alias="type")] = None,
+    area: str | None = None,
+    priority: Literal["high", "medium", "low"] | None = None,
+    search: str | None = None,
+    sort: Literal["newest", "upvotes"] = "newest",
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+) -> AdminReportPage:
+    with database_connection() as connection:
+        rows = connection.execute(
+            "SELECT payload FROM reports"
+        ).fetchall()
+        reports = [
+            Report.model_validate_json(row["payload"])
+            for row in rows
+        ]
+
+    reports = [
+        report for report in reports
+        if user.role == "admin"
+        or report_department(report.type) == user.department
+    ]
+    if status is not None:
+        reports = [report for report in reports if report.status == status]
+    if issue_type:
+        reports = [
+            report for report in reports
+            if report.type.casefold() == issue_type.casefold()
+        ]
+    if area:
+        area_query = area.casefold()
+        reports = [
+            report for report in reports
+            if area_query in " ".join(
+                (report.ward, report.street, report.district)
+            ).casefold()
+        ]
+    if priority:
+        reports = [
+            report for report in reports
+            if report.priority == priority
+        ]
+    if search:
+        search_query = search.casefold()
+        reports = [
+            report for report in reports
+            if search_query in " ".join(
+                (report.title, report.description, report.ward, report.street, report.district)
+            ).casefold()
+        ]
+
+    reports.sort(
+        key=(
+            (lambda report: (report.upvotes, report.timestamp))
+            if sort == "upvotes"
+            else (lambda report: report.timestamp)
+        ),
+        reverse=True,
+    )
+    total = len(reports)
+    start = (page - 1) * page_size
+    return AdminReportPage(
+        items=reports[start : start + page_size],
+        page=page,
+        page_size=page_size,
+        total=total,
+    )
+
+
+@app.get("/api/admin/reports/{report_id}", response_model=AdminReportDetail)
+def get_admin_report(
+    report_id: Annotated[str, PathParam(min_length=1)],
+    user: Annotated[UserIdentity, Depends(require_role("staff", "admin"))],
+) -> AdminReportDetail:
+    with database_connection() as connection:
+        report = get_report_or_404(connection, report_id)
+        require_report_department(report, user)
+        event_rows = connection.execute(
+            """
+            SELECT id, report_id, actor_id, action, old_status, new_status, note, created_at
+            FROM report_events WHERE report_id = ? ORDER BY created_at ASC
+            """,
+            (report_id,),
+        ).fetchall()
+    return AdminReportDetail(
+        report=report,
+        events=[ReportEvent.model_validate(dict(row)) for row in event_rows],
+    )
+
+
+@app.patch("/api/admin/reports/{report_id}/status", response_model=Report)
+def update_admin_report_status(
+    report_id: Annotated[str, PathParam(min_length=1)],
+    update: ReportStatusUpdate,
+    user: Annotated[UserIdentity, Depends(require_role("staff", "admin"))],
+) -> Report:
+    with database_connection() as connection:
+        report = get_report_or_404(connection, report_id, lock=True)
+        require_report_department(report, user)
+        now = datetime.now(timezone.utc)
+        updated = report.model_copy(
+            update={
+                "status": update.status,
+                "resolved_at": now if update.status == "resolved" else None,
+                "resolution_note": update.note or report.resolution_note,
+            }
+        )
+        save_admin_report(connection, updated)
+        add_report_event(
+            connection,
+            report=updated,
+            actor=user,
+            action="status_changed",
+            old_status=report.status,
+            new_status=updated.status,
+            note=update.note,
+        )
+    return updated
+
+
+@app.post("/api/admin/reports/{report_id}/resolution", response_model=Report)
+def resolve_admin_report(
+    report_id: Annotated[str, PathParam(min_length=1)],
+    file: UploadFile = File(...),
+    note: str = Form(..., min_length=1, max_length=2000),
+    user: UserIdentity = Depends(require_role("staff", "admin")),
+) -> Report:
+    if file.content_type not in MEDIA_TYPES:
+        raise HTTPException(status_code=415, detail="Only JPEG, PNG, and WebP images are allowed")
+    content = file.file.read(MAX_MEDIA_SIZE + 1)
+    if len(content) > MAX_MEDIA_SIZE:
+        raise HTTPException(status_code=413, detail="Image must be 10 MiB or smaller")
+    if not MEDIA_TYPES[file.content_type][1](content):
+        raise HTTPException(status_code=415, detail="Uploaded file does not match its image type")
+
+    with database_connection() as connection:
+        report = get_report_or_404(connection, report_id)
+        require_report_department(report, user)
+
+    image_url = upload_image_to_supabase(content, file.content_type)
+    with database_connection() as connection:
+        report = get_report_or_404(connection, report_id, lock=True)
+        require_report_department(report, user)
+        now = datetime.now(timezone.utc)
+        updated = report.model_copy(
+            update={
+                "status": "resolved",
+                "resolved_at": now,
+                "resolution_note": note.strip(),
+                "resolution_image_url": image_url,
+            }
+        )
+        save_admin_report(connection, updated)
+        add_report_event(
+            connection,
+            report=updated,
+            actor=user,
+            action="resolved",
+            old_status=report.status,
+            new_status="resolved",
+            note=note.strip(),
+        )
+    return updated
+
+
+@app.patch("/api/admin/reports/{report_id}/assign", response_model=Report)
+def assign_admin_report(
+    report_id: Annotated[str, PathParam(min_length=1)],
+    assignment: ReportAssignment,
+    user: Annotated[UserIdentity, Depends(require_role("admin"))],
+) -> Report:
+    with database_connection() as connection:
+        report = get_report_or_404(connection, report_id, lock=True)
+        assigned_to = str(assignment.assigned_to) if assignment.assigned_to else None
+        if assigned_to is not None:
+            staff = connection.execute(
+                "SELECT role, department FROM profiles WHERE id = ?",
+                (assigned_to,),
+            ).fetchone()
+            if staff is None or staff["role"] != "staff":
+                raise HTTPException(status_code=404, detail="Staff member not found")
+            if staff["department"] != report_department(report.type):
+                raise HTTPException(
+                    status_code=422,
+                    detail="Staff member must belong to the report's department",
+                )
+        updated = report.model_copy(update={"assigned_to": assigned_to})
+        save_admin_report(connection, updated)
+        add_report_event(
+            connection,
+            report=updated,
+            actor=user,
+            action="assigned",
+            old_status=report.status,
+            new_status=report.status,
+            note=f"Assigned to {assigned_to}" if assigned_to else "Unassigned",
+        )
+    return updated
+
+
+@app.get("/api/admin/staff", response_model=list[StaffMember])
+def list_staff(
+    user: Annotated[UserIdentity, Depends(require_role("admin"))],
+) -> list[StaffMember]:
+    with database_connection() as connection:
+        rows = connection.execute(
+            """
+            SELECT id, display_name, email, department
+            FROM profiles WHERE role = 'staff' ORDER BY display_name
+            """
+        ).fetchall()
+    return [StaffMember.model_validate(dict(row)) for row in rows]
+
+
+@app.get("/api/admin/stats", response_model=AdminStats)
+def get_admin_stats(
+    user: Annotated[UserIdentity, Depends(require_role("staff", "admin"))],
+) -> AdminStats:
+    with database_connection() as connection:
+        rows = connection.execute(
+            "SELECT payload FROM reports"
+        ).fetchall()
+    reports = [Report.model_validate_json(row["payload"]) for row in rows]
+    if user.role == "staff":
+        reports = [
+            report for report in reports
+            if report_department(report.type) == user.department
+        ]
+
+    now = datetime.now(timezone.utc)
+    resolved_hours = [
+        (report.resolved_at - report.timestamp).total_seconds() / 3600
+        for report in reports
+        if report.status == "resolved" and report.resolved_at is not None
+    ]
+    areas: dict[str, int] = {}
+    types: dict[str, int] = {}
+    for report in reports:
+        areas[report.ward] = areas.get(report.ward, 0) + 1
+        types[report.type] = types.get(report.type, 0) + 1
+    sla_breaches = sum(
+        1 for report in reports
+        if report.status != "resolved"
+        and (now - report.timestamp).total_seconds() > 5 * 24 * 60 * 60
+    )
+    return AdminStats(
+        open_count=sum(report.status != "resolved" for report in reports),
+        resolved_count=sum(report.status == "resolved" for report in reports),
+        average_resolution_hours=(
+            sum(resolved_hours) / len(resolved_hours) if resolved_hours else None
+        ),
+        by_area=areas,
+        by_type=types,
+        sla_breaches=sla_breaches,
+    )

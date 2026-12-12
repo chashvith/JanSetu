@@ -1,4 +1,5 @@
 import React from 'react';
+import { Link } from 'react-router-dom';
 import { Settings, Globe, Wifi, WifiOff, User, Languages, Clock, Star, Download, RotateCcw, LogOut } from 'lucide-react';
 import { Button } from './ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
@@ -135,7 +136,7 @@ export function ProfileScreen({
     switch (status) {
       case 'pending': return 'bg-red-100 text-red-800';
       case 'acknowledged': return 'bg-blue-100 text-blue-800';
-      case 'submitted': return 'bg-yellow-100 text-yellow-800';
+      case 'in_progress': return 'bg-yellow-100 text-yellow-800';
       case 'resolved': return 'bg-green-100 text-green-800';
       default: return 'bg-gray-100 text-gray-800';
     }
@@ -145,7 +146,7 @@ export function ProfileScreen({
     switch (status) {
       case 'pending': return t.statusPending;
       case 'acknowledged': return 'Acknowledged';
-      case 'submitted': return t.statusInProgress;
+      case 'in_progress': return t.statusInProgress;
       case 'resolved': return t.statusResolved;
       default: return status;
     }
@@ -223,6 +224,14 @@ export function ProfileScreen({
             <LogOut className="h-4 w-4" />
             Sign out
           </Button>
+          {(authUser.role === 'staff' || authUser.role === 'admin') && (
+            <Link
+              to="/admin"
+              className="mt-2 flex w-full items-center justify-center rounded-md border border-primary/20 px-3 py-2 text-sm font-semibold text-primary hover:bg-primary/5"
+            >
+              Open staff dashboard
+            </Link>
+          )}
         </div>
 
         {/* Tabs */}
@@ -318,8 +327,20 @@ export function ProfileScreen({
                         <p className="text-xs text-muted-foreground mb-2">
                           {report.ward} • {formatTimeAgo(report.timestamp)}
                         </p>
+
+                        {report.status === 'resolved' && (report.resolutionNote || report.resolutionImageUrl) && (
+                          <div className="mb-2 flex items-center gap-2 rounded-lg bg-emerald-50 p-2">
+                            {report.resolutionImageUrl && (
+                              <img src={report.resolutionImageUrl} alt="Completed repair" className="h-12 w-12 rounded-md object-cover" />
+                            )}
+                            <div>
+                              <p className="text-xs font-semibold text-emerald-800">Resolved</p>
+                              {report.resolutionNote && <p className="line-clamp-2 text-xs text-emerald-900">{report.resolutionNote}</p>}
+                            </div>
+                          </div>
+                        )}
                         
-                        {report.status === 'submitted' && (
+                        {report.status === 'in_progress' && (
                           <div className="flex items-center gap-1 text-xs text-orange-600 mb-2">
                             <Clock className="w-3 h-3" />
                             {t.slaCountdown}

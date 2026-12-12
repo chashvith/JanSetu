@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { Navigate, Route, Routes } from 'react-router-dom';
 import { Toaster } from './components/ui/sonner';
 import { toast } from 'sonner';
 import { LoadingScreen } from './components/LoadingScreen';
@@ -18,6 +19,7 @@ import { translations, Language } from './components/translations';
 import { AuthScreen } from './components/AuthScreen';
 import {
   addReportComment,
+  acceptSupabaseAccessToken,
   AuthUser,
   createReport,
   getCurrentUser,
@@ -28,6 +30,7 @@ import {
   toggleReportUpvote,
 } from './utils/api';
 import type { UserPreferences } from './utils/api';
+import { AdminDashboard } from './components/admin/AdminDashboard';
 
 export interface Report {
   id: string;
@@ -43,7 +46,7 @@ export interface Report {
   timestamp: Date;
   aiTag: string;
   aiConfidence: number;
-  status: 'pending' | 'acknowledged' | 'submitted' | 'resolved';
+  status: 'pending' | 'acknowledged' | 'in_progress' | 'resolved';
   upvotes: number;
   comments: Comment[];
   severity: number;
@@ -52,6 +55,10 @@ export interface Report {
   hasUserUpvoted?: boolean;
   isTamperDetected?: boolean;
   priority?: 'high' | 'medium' | 'low';
+  assignedTo?: string | null;
+  resolvedAt?: string | null;
+  resolutionNote?: string | null;
+  resolutionImageUrl?: string | null;
 }
 
 export interface MediaItem {
@@ -123,6 +130,16 @@ export default function App() {
 
     const loadAppData = async () => {
       try {
+        const authCallback = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+        const accessToken = authCallback.get('access_token');
+        if (accessToken) {
+          acceptSupabaseAccessToken(accessToken, authCallback.get('refresh_token') ?? undefined);
+          window.history.replaceState(
+            null,
+            '',
+            `${window.location.pathname}${window.location.search}`,
+          );
+        }
         const currentUser = await getCurrentUser();
         if (isActive) {
           setAuthUser(currentUser);
@@ -432,70 +449,74 @@ export default function App() {
 
   return (
     <>
-      <div className="min-h-screen bg-background w-full mx-auto relative mobile-container">
-        {currentScreen !== 'map' && (
-          // Other screens with bottom padding for navigation
-          <div className="pb-24">
-            {currentScreen === 'home' && (
-              <HomeScreen 
-                reports={reportsNear}
-                user={user}
-                onReportSelect={setSelectedReport}
-                onUpvote={handleUpvote}
-                onAddComment={handleAddComment}
-                selectedReport={selectedReport}
-                onCloseModal={() => setSelectedReport(null)}
-                onReportAgain={() => setCurrentScreen('report')}
-              />
-            )}
-            
-            {currentScreen === 'analytics' && (
-              <AnalyticsScreen 
-                reports={reportsNear}
-                user={user}
-              />
-            )}
-            
-            {currentScreen === 'report' && (
-              <ReportScreen 
-                user={user}
-                onSubmit={handleAddReport}
-                onCancel={() => setCurrentScreen('home')}
-              />
-            )}
-            
-            {currentScreen === 'profile' && (
-              <ProfileScreen 
-                reports={reports.filter(report => report.userId === authUser.id)}
-                user={user}
-                authUser={authUser}
-                onLanguageChange={handleLanguageChange}
-                onToggleOnline={handleToggleOnline}
-                onReportAgain={() => setCurrentScreen('report')}
-                onSignOut={handleSignOut}
-              />
-            )}
-          </div>
-        )}
-        
-        {currentScreen === 'map' && (
-          // Map screen handles its own layout
-          <LeafletMapScreen 
-            reports={reportsNear}
-            user={user}
-            onReportSelect={setSelectedReport}
-            onUpvote={handleUpvote}
-          />
-        )}
-
-        <BottomNavigation 
-          currentScreen={currentScreen}
-          onScreenChange={setCurrentScreen}
-          language={user.language}
+      <Routes>
+        <Route
+          path="/admin/*"
+          element={
+            authUser.role === 'staff' || authUser.role === 'admin'
+              ? <AdminDashboard authUser={authUser} onSignOut={handleSignOut} />
+              : <Navigate to="/" replace />
+          }
         />
-        
-        <Toaster />
-      </div>
+        <Route
+          path="*"
+          element={
+            <div className="min-h-screen bg-background w-full mx-auto relative mobile-container">
+              {currentScreen !== 'map' && (
+                <div className="pb-24">
+                  {currentScreen === 'home' && (
+                    <HomeScreen
+                      reports={reportsNear}
+                      user={user}
+                      onReportSelect={setSelectedReport}
+                      onUpvote={handleUpvote}
+                      onAddComment={handleAddComment}
+                      selectedReport={selectedReport}
+                      onCloseModal={() => setSelectedReport(null)}
+                      onReportAgain={() => setCurrentScreen('report')}
+                    />
+                  )}
+                  {currentScreen === 'analytics' && (
+                    <AnalyticsScreen reports={reportsNear} user={user} />
+                  )}
+                  {currentScreen === 'report' && (
+                    <ReportScreen
+                      user={user}
+                      onSubmit={handleAddReport}
+                      onCancel={() => setCurrentScreen('home')}
+                    />
+                  )}
+                  {currentScreen === 'profile' && (
+                    <ProfileScreen
+                      reports={reports.filter(report => report.userId === authUser.id)}
+                      user={user}
+                      authUser={authUser}
+                      onLanguageChange={handleLanguageChange}
+                      onToggleOnline={handleToggleOnline}
+                      onReportAgain={() => setCurrentScreen('report')}
+                      onSignOut={handleSignOut}
+                    />
+                  )}
+                </div>
+              )}
+              {currentScreen === 'map' && (
+                <LeafletMapScreen
+                  reports={reportsNear}
+                  user={user}
+                  onReportSelect={setSelectedReport}
+                  onUpvote={handleUpvote}
+                />
+              )}
+              <BottomNavigation
+                currentScreen={currentScreen}
+                onScreenChange={setCurrentScreen}
+                language={user.language}
+              />
+            </div>
+          }
+        />
+      </Routes>
+      <Toaster />
     </>
   );
 }

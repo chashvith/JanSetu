@@ -163,7 +163,7 @@ export function AnalyticsScreen({ reports, user }: AnalyticsScreenProps) {
               <div key={activity.id} className="flex items-start gap-3 pb-3 border-b border-gray-100 last:border-0">
                 <div className={`w-2 h-2 rounded-full mt-2 ${
                   activity.status === 'resolved' ? 'bg-green-500' :
-                  activity.status === 'submitted' ? 'bg-yellow-500' : 'bg-red-500'
+                  activity.status === 'in_progress' ? 'bg-yellow-500' : 'bg-red-500'
                 }`} />
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-medium truncate">{activity.title}</p>

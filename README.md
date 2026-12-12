@@ -12,24 +12,45 @@ npm run build
 ```
 
 ## Backend
-The FastAPI service stores reports, comments, accounts, sessions, per-account upvotes, and each account's selected area, coordinates, language, and online/offline preference in PostgreSQL. Report submission requires a signed-in account, and the API assigns each report to that account; the profile's My Reports view shows only that user's reports. Uploaded JPEG, PNG, and WebP images (maximum 10 MiB each) are stored in a public Supabase Storage bucket, and report payloads store their public URLs. Create a public bucket named `report-media` in Supabase Storage before uploading images. On first run the API creates its database tables and seeds the demo reports. Signing in is also required to upvote or comment; comments use the account's display name, and vote state is returned for the signed-in account. Passwords are hashed and bearer sessions expire after 30 days.
+The FastAPI service uses Supabase Auth for accounts and bearer tokens, and PostgreSQL for reports, profiles, comments, upvotes, report events, and user preferences. The server verifies each Supabase access token and loads the user's role and department from `profiles`. Staff/admin endpoints enforce these permissions on the server; row-level security also protects direct Supabase data access. Uploaded JPEG, PNG, and WebP images (maximum 10 MiB each) are stored in a public Supabase Storage bucket named `report-media`.
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r backend/requirements.txt
-uvicorn backend.app.main:app --reload --port 8000 --env-file .env
 ```
 
-For Supabase, add `JANSETU_DATABASE_URL` (the connection URL with the `postgresql+psycopg://` scheme), `SUPABASE_URL`, and `SUPABASE_SECRET_KEY` to `.env`. The backend creates its PostgreSQL tables and seeds demo reports on startup. The existing SQLite database is not imported. For local PostgreSQL, the default database URL is `postgresql+psycopg://localhost/jansetu`.
+Apply [`backend/migrations/001_staff_dashboard.sql`](./backend/migrations/001_staff_dashboard.sql) to the Supabase project's SQL Editor before starting the backend. It adds roles, departments, moderation fields, normalized comments/upvotes, the audit log, and RLS policies; legacy report JSON fields are backfilled where possible. The old locally-managed accounts and their individual vote records are not migrated to Supabase Auth, so users must register again; preferences without a matching Supabase profile are discarded.
+
+Copy `.env.example` to `.env` if you do not already have a root `.env`, then fill in its placeholders. The backend loads that root-level file on startup; `JANSETU_DATABASE_URL` is required and must use the `postgresql+psycopg://` scheme with `?sslmode=require`. For most IPv4-hosted backends, use the Supabase **Session pooler** connection string (port `5432`); use the direct connection only when the host supports IPv6. The backend no longer falls back to localhost. `SUPABASE_URL`, `SUPABASE_ANON_KEY` (or `SUPABASE_PUBLISHABLE_KEY`), and `SUPABASE_SECRET_KEY` are needed for the app's Auth and Storage features. Keep the Supabase secret/service-role key server-side only. Allow the frontend origin in Supabase Auth's redirect URL settings; email confirmation should redirect to the frontend with the Supabase access token in the URL fragment. The backend creates its application tables and seeds demo reports on startup. The existing SQLite database is not imported into Supabase.
+
+Start the backend from the repository root:
+
+```bash
+uvicorn backend.app.main:app --reload --port 8000
+```
 
 Create a **public** Supabase Storage bucket named `report-media` (or set `JANSETU_SUPABASE_STORAGE_BUCKET` to your bucket name). Use a server-side Secret API key (`sb_secret_...`) for `SUPABASE_SECRET_KEY`, or the legacy `service_role` JWT for `SUPABASE_SERVICE_ROLE_KEY`. Keep either key in the backend environment only; never expose it in frontend code or commit it.
+
+To promote an account to administrator, first register it through the app and then run this in the Supabase SQL Editor:
+
+```sql
+UPDATE public.profiles
+SET role = 'admin'
+WHERE email = 'you@example.com';
+```
+
+To add a staff profile, set its department as well:
+
+```sql
+UPDATE public.profiles
+SET role = 'staff', department = 'GBA'
+WHERE email = 'staff@example.com';
+```
 
 Run the frontend in a second terminal with `npm run dev`. Vite proxies `/api` requests to FastAPI. The API docs are available at http://localhost:8000/docs.
 
 For deployment, host FastAPI and the frontend, then set `VITE_API_BASE_URL` to the backend API URL ending in `/api` when building the frontend. Set `JANSETU_ALLOWED_ORIGINS` on the backend to the frontend's origin. The Vite proxy is for local development only.
-
-Email verification is disabled by default, so accounts can register without SMTP. To enable it later, set `JANSETU_EMAIL_VERIFICATION_ENABLED=true` and configure `JANSETU_SMTP_HOST`, `JANSETU_SMTP_FROM`, and optionally `JANSETU_SMTP_PORT` (defaults to `587`), `JANSETU_SMTP_USERNAME`, `JANSETU_SMTP_PASSWORD`, and `JANSETU_SMTP_STARTTLS` (defaults to `true`). Verification links expire after 24 hours. Set `JANSETU_FRONTEND_URL` if the frontend is not at `http://localhost:3000`. Keep SMTP credentials outside source control.
 
 Run backend tests with:
 ```bash

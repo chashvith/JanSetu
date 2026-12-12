@@ -75,7 +75,7 @@ export function HomeScreen({
     switch (status) {
       case 'pending': return 'bg-red-100 text-red-800';
       case 'acknowledged': return 'bg-blue-100 text-foreground';
-      case 'submitted': return 'bg-yellow-100 text-yellow-800';
+      case 'in_progress': return 'bg-yellow-100 text-yellow-800';
       case 'resolved': return 'bg-green-100 text-green-800';
       default: return 'bg-gray-100 text-gray-800';
     }
@@ -85,7 +85,7 @@ export function HomeScreen({
     switch (status) {
       case 'pending': return t.statusPending;
       case 'acknowledged': return 'Acknowledged';
-      case 'submitted': return t.statusInProgress;
+      case 'in_progress': return t.statusInProgress;
       case 'resolved': return t.statusResolved;
       default: return status;
     }
@@ -216,6 +216,18 @@ export function HomeScreen({
               <h3 className="text-[15px] font-bold leading-snug text-foreground line-clamp-2">{report.title}</h3>
               <p className="mt-1 text-[13px] leading-relaxed text-muted-foreground line-clamp-2">{report.description}</p>
 
+              {report.status === 'resolved' && (report.resolutionNote || report.resolutionImageUrl) && (
+                <div className="mt-3 flex gap-3 rounded-xl border border-emerald-100 bg-emerald-50/70 p-2.5">
+                  {report.resolutionImageUrl && (
+                    <img src={report.resolutionImageUrl} alt="Completed repair" className="h-14 w-14 rounded-lg object-cover" />
+                  )}
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-emerald-800">Marked resolved</p>
+                    {report.resolutionNote && <p className="mt-0.5 line-clamp-2 text-xs text-emerald-900">{report.resolutionNote}</p>}
+                  </div>
+                </div>
+              )}
+
               <div className="mt-3 flex items-center gap-1.5 text-xs text-muted-foreground">
                 <MapPin className="h-3.5 w-3.5 text-primary" />
                 <span className="font-semibold text-foreground">{report.ward}</span>
@@ -331,6 +343,16 @@ export function HomeScreen({
                 </div>
               )}
             </div>
+            {selectedReport.resolutionImageUrl && (
+              <div className="overflow-hidden rounded-lg border border-emerald-100">
+                <img
+                  src={selectedReport.resolutionImageUrl}
+                  alt="Completed repair"
+                  className="aspect-video w-full object-cover"
+                />
+                <p className="px-3 py-2 text-xs font-semibold text-emerald-800">After photo</p>
+              </div>
+            )}
 
             {/* Details */}
             <div>
@@ -371,6 +393,12 @@ export function HomeScreen({
               </div>
 
               <p className="text-sm mb-4">{selectedReport.description}</p>
+              {selectedReport.resolutionNote && (
+                <div className="mb-4 rounded-xl border border-emerald-100 bg-emerald-50 p-3">
+                  <p className="text-sm font-semibold text-emerald-800">Resolution update</p>
+                  <p className="mt-1 text-sm text-emerald-900">{selectedReport.resolutionNote}</p>
+                </div>
+              )}
 
               {/* Voice note placeholder */}
               <div className="bg-gray-50 rounded-lg p-3 mb-4">

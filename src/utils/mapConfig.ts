@@ -35,7 +35,7 @@ export const createMarkerElement = (report: any) => {
   // Set background color based on report status
   const statusColors = {
     pending: '#ef4444',    // red
-    submitted: '#f59e0b',  // yellow/orange
+    in_progress: '#f59e0b',
     resolved: '#10b981'    // green
   };
 

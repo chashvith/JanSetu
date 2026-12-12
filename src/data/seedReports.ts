@@ -33,7 +33,7 @@ export const seedReports: Report[] = [
     ],
     district: 'Bengaluru', ward: 'Majestic / KR Market', street: 'Kalasipalyam Main Road',
     coordinates: { lat: 12.9634, lng: 77.5755 }, distance: 0, timestamp: hrs(4),
-    aiTag: 'Waste Management', aiConfidence: 91, status: 'submitted', upvotes: 64,
+    aiTag: 'Waste Management', aiConfidence: 91, status: 'in_progress', upvotes: 64,
     comments: [
       { id: '3', text: 'Wet waste and dry waste all mixed. Compactor has not come since Sunday.', timestamp: new Date(), author: 'Shabana K' },
     ],
@@ -65,7 +65,7 @@ export const seedReports: Report[] = [
     ],
     district: 'Bengaluru', ward: 'HSR Layout', street: 'Sector 2, 27th Main',
     coordinates: { lat: 12.9116, lng: 77.6474 }, distance: 0, timestamp: hrs(12),
-    aiTag: 'Water Supply', aiConfidence: 89, status: 'submitted', upvotes: 96,
+    aiTag: 'Water Supply', aiConfidence: 89, status: 'in_progress', upvotes: 96,
     comments: [
       { id: '5', text: 'Same here in Sector 3. Tanker rates have doubled.', timestamp: new Date(), author: 'Meena Iyer' },
       { id: '6', text: 'BWSSB says pipeline valve repair is underway.', timestamp: new Date(), author: 'Ravi Shetty' },

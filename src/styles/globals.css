@@ -276,6 +276,24 @@ body { -webkit-font-smoothing: antialiased; overflow-x: hidden; }
     position: relative; z-index: 10;
   }
   .mobile-container { max-width: 390px !important; width: 390px !important; margin: 0 auto; }
+
+  body:has(.admin-dashboard) {
+    display: block;
+    padding: 0;
+    background: #f7f6fb;
+  }
+  body:has(.admin-dashboard)::before,
+  body:has(.admin-dashboard)::after {
+    display: none;
+  }
+  #root:has(.admin-dashboard) {
+    width: 100%;
+    max-width: none;
+    min-height: 100vh;
+    border-radius: 0;
+    overflow: visible;
+    box-shadow: none;
+  }
 }
 @media (max-width: 767px) {
   .mobile-container { width: 100% !important; max-width: 100% !important; }

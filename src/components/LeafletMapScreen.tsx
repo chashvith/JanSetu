@@ -49,7 +49,7 @@ export function LeafletMapScreen({ reports, user, onReportSelect, onUpvote }: Le
   const getStatusColor = (status: Report['status']) => {
     switch (status) {
       case 'pending': return '#ef4444';
-      case 'submitted': return '#f59e0b';
+      case 'in_progress': return '#f59e0b';
       case 'resolved': return '#10b981';
       default: return '#6b7280';
     }
@@ -58,7 +58,7 @@ export function LeafletMapScreen({ reports, user, onReportSelect, onUpvote }: Le
   const getStatusText = (status: Report['status']) => {
     switch (status) {
       case 'pending': return t.statusPending;
-      case 'submitted': return t.statusInProgress;
+      case 'in_progress': return t.statusInProgress;
       case 'resolved': return t.statusResolved;
       default: return status;
     }
@@ -366,7 +366,7 @@ export function LeafletMapScreen({ reports, user, onReportSelect, onUpvote }: Le
                 <div className="flex items-center justify-between mb-2">
                   <Badge className={`text-xs ${
                     selectedPin.status === 'pending' ? 'bg-red-100 text-red-800' :
-                    selectedPin.status === 'submitted' ? 'bg-yellow-100 text-yellow-800' :
+                    selectedPin.status === 'in_progress' ? 'bg-yellow-100 text-yellow-800' :
                     'bg-green-100 text-green-800'
                   }`}>
                     {getStatusText(selectedPin.status)}

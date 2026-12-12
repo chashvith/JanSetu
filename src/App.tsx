@@ -12,6 +12,7 @@ import { ProfileScreen } from './components/ProfileScreen';
 import { AnalyticsScreen } from './components/AnalyticsScreen';
 import { BottomNavigation } from './components/BottomNavigation';
 import { EmailVerificationScreen } from './components/EmailVerificationScreen';
+import { EmailConfirmedScreen } from './components/EmailConfirmedScreen';
 import { seedReports } from './data/seedReports';
 import { BRAND } from './brand';
 import { CITY, CITY_CENTER, distanceKm } from './utils/geo';
@@ -104,6 +105,10 @@ export default function App() {
   const [hasCompletedOnboarding, setHasCompletedOnboarding] = useState(false);
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [emailConfirmationComplete, setEmailConfirmationComplete] = useState(() => {
+    const authCallback = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    return authCallback.get('type') === 'signup' && Boolean(authCallback.get('access_token'));
+  });
   const [verificationToken, setVerificationToken] = useState(
     () => new URLSearchParams(window.location.search).get('verify'),
   );
@@ -129,9 +134,22 @@ export default function App() {
     window.addEventListener('jansetu:session-expired', handleSessionExpired);
 
     const loadAppData = async () => {
+      const authCallback = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+      const accessToken = authCallback.get('access_token');
+      if (authCallback.get('type') === 'signup' && accessToken) {
+        window.history.replaceState(
+          null,
+          '',
+          `${window.location.pathname}${window.location.search}`,
+        );
+        if (isActive) {
+          setEmailConfirmationComplete(true);
+          setAuthReady(true);
+        }
+        return;
+      }
+
       try {
-        const authCallback = new URLSearchParams(window.location.hash.replace(/^#/, ''));
-        const accessToken = authCallback.get('access_token');
         if (accessToken) {
           acceptSupabaseAccessToken(accessToken, authCallback.get('refresh_token') ?? undefined);
           window.history.replaceState(
@@ -391,6 +409,15 @@ export default function App() {
 
   const t = translations[user.language];
   const reportsNear = reports.map(r => ({ ...r, distance: distanceKm(user.coordinates, r.coordinates) }));
+
+  if (emailConfirmationComplete) {
+    return (
+      <>
+        <EmailConfirmedScreen />
+        <Toaster />
+      </>
+    );
+  }
 
   // Show loading screen first
   if (isLoading || !authReady) {

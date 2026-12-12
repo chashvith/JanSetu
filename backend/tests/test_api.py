@@ -45,6 +45,26 @@ def test_database_url_accepts_ssl_supabase_url(monkeypatch):
     assert main.database_url() == url
 
 
+def test_frontend_url_requires_explicit_https_origin(monkeypatch):
+    monkeypatch.delenv("JANSETU_FRONTEND_URL", raising=False)
+
+    with pytest.raises(main.HTTPException, match="JANSETU_FRONTEND_URL"):
+        main.frontend_url()
+
+
+def test_frontend_url_accepts_local_development_origin(monkeypatch):
+    monkeypatch.setenv("JANSETU_FRONTEND_URL", "http://localhost:3000/")
+
+    assert main.frontend_url() == "http://localhost:3000"
+
+
+def test_frontend_url_rejects_insecure_public_origin(monkeypatch):
+    monkeypatch.setenv("JANSETU_FRONTEND_URL", "http://fixooru.example.test")
+
+    with pytest.raises(main.HTTPException, match="HTTPS frontend origin"):
+        main.frontend_url()
+
+
 def test_report_event_accepts_postgres_uuid_values():
     event_id = uuid4()
     actor_id = uuid4()
@@ -106,6 +126,32 @@ def create_user_report(client, headers):
     return response.json()
 
 
+def test_signup_and_resend_redirect_to_configured_frontend(client, supabase_auth):
+    registration = client.post(
+        "/api/auth/register",
+        json={
+            "displayName": "City Citizen",
+            "email": "citizen@example.com",
+            "password": "secure password 123",
+        },
+    )
+    assert registration.status_code == 202
+    assert supabase_auth[-1]["path"] == "signup"
+    assert supabase_auth[-1]["params"] == {
+        "redirect_to": "https://fixooru.example.test"
+    }
+
+    resent = client.post(
+        "/api/auth/resend-verification",
+        json={"email": "citizen@example.com"},
+    )
+    assert resent.status_code == 202
+    assert supabase_auth[-1]["path"] == "resend"
+    assert supabase_auth[-1]["params"] == {
+        "redirect_to": "https://fixooru.example.test"
+    }
+
+
 @pytest.fixture
 def sent_emails(monkeypatch):
     emails = []
@@ -122,9 +168,18 @@ def supabase_auth(monkeypatch):
     users = {}
     tokens = {}
     refresh_tokens = {}
+    requests = []
 
     def fake_auth_request(method, path, *, access_token=None, body=None, params=None):
         body = body or {}
+        requests.append(
+            {
+                "method": method,
+                "path": path,
+                "body": body.copy(),
+                "params": (params or {}).copy(),
+            }
+        )
         if path == "signup":
             email = body["email"].lower()
             if email in users:
@@ -212,6 +267,7 @@ def supabase_auth(monkeypatch):
         raise AssertionError(f"Unexpected Supabase Auth request: {method} {path}")
 
     monkeypatch.setattr(main, "supabase_auth_request", fake_auth_request)
+    return requests
 
 
 @pytest.fixture
@@ -227,6 +283,7 @@ def client(tmp_path, monkeypatch, sent_emails, supabase_auth):
     monkeypatch.setenv("SUPABASE_ANON_KEY", "test-anon-key")
     monkeypatch.setenv("SUPABASE_SECRET_KEY", "sb_secret_test_storage_key")
     monkeypatch.setenv("JANSETU_SUPABASE_STORAGE_BUCKET", "report-media")
+    monkeypatch.setenv("JANSETU_FRONTEND_URL", "https://fixooru.example.test")
     with TestClient(app) as test_client:
         yield test_client
 

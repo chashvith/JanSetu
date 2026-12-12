@@ -47,7 +47,11 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
     } catch (requestError) {
       const message = requestError instanceof Error ? requestError.message : 'Please try again.';
       setError(message);
-      setCanResendVerification(mode === 'login' && message.toLowerCase().includes('verify'));
+      const lowerMessage = message.toLowerCase();
+      setCanResendVerification(
+        mode === 'login' &&
+          (lowerMessage.includes('verify') || lowerMessage.includes('confirm')),
+      );
     } finally {
       setIsSubmitting(false);
     }

@@ -854,13 +854,43 @@ def email_verification_enabled() -> bool:
     return value == "true"
 
 
+def frontend_url() -> str:
+    value = os.environ.get("JANSETU_FRONTEND_URL", "").strip()
+    parsed_url = urlsplit(value)
+    if (
+        parsed_url.scheme not in {"https", "http"}
+        or parsed_url.hostname is None
+        or parsed_url.path not in {"", "/"}
+        or parsed_url.query
+        or parsed_url.fragment
+        or parsed_url.username
+        or parsed_url.password
+        or (
+            parsed_url.scheme == "http"
+            and parsed_url.hostname not in {"localhost", "127.0.0.1", "::1"}
+        )
+    ):
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Set JANSETU_FRONTEND_URL to the deployed HTTPS frontend origin. "
+                "HTTP is allowed only for localhost development."
+            ),
+        )
+    try:
+        parsed_url.port
+    except ValueError as error:
+        raise HTTPException(
+            status_code=503, detail="JANSETU_FRONTEND_URL is not a valid URL"
+        ) from error
+    return f"{parsed_url.scheme}://{parsed_url.netloc}"
+
+
 def send_verification_email(email: str, token: str) -> None:
     host, port, sender, username, password, use_starttls = smtp_settings()
-    frontend_url = os.environ.get(
-        "JANSETU_FRONTEND_URL", "http://localhost:3000"
-    ).rstrip("/")
+    app_url = frontend_url()
     verification_link = (
-        f"{frontend_url}/?{urlencode({'verify': token})}"
+        f"{app_url}/?{urlencode({'verify': token})}"
     )
     message = EmailMessage()
     message["Subject"] = "Verify your JanSetu email"
@@ -1038,9 +1068,7 @@ def health() -> dict[str, str]:
 def register(
     auth_data: AuthRegister, response: Response
 ) -> AuthResponse | VerificationNotice:
-    frontend_url = os.environ.get(
-        "JANSETU_FRONTEND_URL", "http://localhost:3000"
-    ).rstrip("/")
+    app_url = frontend_url()
     auth_result = supabase_auth_request(
         "POST",
         "signup",
@@ -1049,7 +1077,7 @@ def register(
             "password": auth_data.password,
             "data": {"display_name": auth_data.display_name},
         },
-        params={"redirect_to": frontend_url},
+        params={"redirect_to": app_url},
     )
     access_token = auth_result.get("access_token")
     auth_user = auth_result.get("user")
@@ -1108,7 +1136,10 @@ def resend_verification(
 ) -> VerificationNotice:
     email = request_data.email
     supabase_auth_request(
-        "POST", "resend", body={"type": "signup", "email": email}
+        "POST",
+        "resend",
+        body={"type": "signup", "email": email},
+        params={"redirect_to": frontend_url()},
     )
     return VerificationNotice(
         email=email,

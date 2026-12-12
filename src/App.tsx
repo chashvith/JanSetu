@@ -23,14 +23,16 @@ import {
   acceptSupabaseAccessToken,
   AuthUser,
   createReport,
+  deleteMyReport,
   getCurrentUser,
   getUserPreferences,
   listReports,
   logoutUser,
   saveUserPreferences,
   toggleReportUpvote,
+  updateMyReport,
 } from './utils/api';
-import type { UserPreferences } from './utils/api';
+import type { ReportUpdateInput, UserPreferences } from './utils/api';
 import { AdminDashboard } from './components/admin/AdminDashboard';
 
 export interface Report {
@@ -289,6 +291,21 @@ export default function App() {
     }
   };
 
+  const handleUpdateReport = async (
+    reportId: string,
+    update: ReportUpdateInput,
+  ): Promise<Report> => {
+    const updated = await updateMyReport(reportId, update);
+    replaceReport(updated);
+    return updated;
+  };
+
+  const handleDeleteReport = async (reportId: string): Promise<void> => {
+    await deleteMyReport(reportId);
+    setReports(prev => prev.filter(report => report.id !== reportId));
+    setSelectedReport(prev => prev?.id === reportId ? null : prev);
+  };
+
   const getDepartmentName = (issueType: string) => {
     const departments: Record<string, string> = {
       'road': `${BRAND.authorityShort} Roads & Infrastructure`,
@@ -522,6 +539,8 @@ export default function App() {
                       onToggleOnline={handleToggleOnline}
                       onReportAgain={() => setCurrentScreen('report')}
                       onSignOut={handleSignOut}
+                      onUpdateReport={handleUpdateReport}
+                      onDeleteReport={handleDeleteReport}
                     />
                   )}
                 </div>

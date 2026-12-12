@@ -1,6 +1,6 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Settings, Globe, Wifi, WifiOff, User, Languages, Clock, Star, Download, RotateCcw, LogOut } from 'lucide-react';
+import { Settings, Globe, Wifi, WifiOff, User, Languages, Clock, Star, Download, RotateCcw, LogOut, Copy, Pencil, Trash2 } from 'lucide-react';
 import { Button } from './ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
 import { Switch } from './ui/switch';
@@ -15,6 +15,8 @@ import { AuthUser } from '../utils/api';
 import { translations, languageOptions, Language } from './translations';
 import { TechShowcase } from './TechShowcase';
 import { ImageWithFallback } from './figma/ImageWithFallback';
+import { MyReportEditor } from './MyReportEditor';
+import type { ReportUpdateInput } from '../utils/api';
 
 interface ProfileScreenProps {
   reports: Report[];
@@ -24,6 +26,8 @@ interface ProfileScreenProps {
   onToggleOnline: () => void;
   onReportAgain: () => void;
   onSignOut: () => void;
+  onUpdateReport: (reportId: string, update: ReportUpdateInput) => Promise<Report>;
+  onDeleteReport: (reportId: string) => Promise<void>;
 }
 
 async function downloadResolutionAcknowledgment(report: Report): Promise<void> {
@@ -129,7 +133,10 @@ export function ProfileScreen({
   onToggleOnline,
   onReportAgain,
   onSignOut,
+  onUpdateReport,
+  onDeleteReport,
 }: ProfileScreenProps) {
+  const [editingReportId, setEditingReportId] = useState<string | null>(null);
   const t = translations[user.language];
 
   const getStatusColor = (status: Report['status']) => {
@@ -179,6 +186,29 @@ export function ProfileScreen({
   const handleReportAgain = (originalReport: Report) => {
     // This would typically pre-fill the report form with similar details
     onReportAgain();
+  };
+
+  const handleCopyReportId = async (reportId: string) => {
+    try {
+      await navigator.clipboard.writeText(reportId);
+      toast.success('Report ID copied.');
+    } catch (error) {
+      toast.error('Could not copy the report ID.', {
+        description: error instanceof Error ? error.message : 'Please try again.',
+      });
+    }
+  };
+
+  const handleDeleteReport = async (report: Report) => {
+    if (!window.confirm(`Delete report ${report.id}? This cannot be undone.`)) return;
+    try {
+      await onDeleteReport(report.id);
+      toast.success('Report deleted.');
+    } catch (error) {
+      toast.error('Could not delete report.', {
+        description: error instanceof Error ? error.message : 'Please try again.',
+      });
+    }
   };
 
   const userReports = reports;
@@ -327,6 +357,18 @@ export function ProfileScreen({
                         <p className="text-xs text-muted-foreground mb-2">
                           {report.ward} • {formatTimeAgo(report.timestamp)}
                         </p>
+                        <div className="mb-2 flex items-center gap-1 text-xs text-muted-foreground">
+                          <span>Report ID:</span>
+                          <code className="break-all font-mono">{report.id}</code>
+                          <button
+                            type="button"
+                            aria-label="Copy report ID"
+                            className="rounded p-1 hover:bg-gray-200"
+                            onClick={() => void handleCopyReportId(report.id)}
+                          >
+                            <Copy className="h-3 w-3" />
+                          </button>
+                        </div>
 
                         {report.status === 'resolved' && (report.resolutionNote || report.resolutionImageUrl) && (
                           <div className="mb-2 flex items-center gap-2 rounded-lg bg-emerald-50 p-2">
@@ -404,8 +446,49 @@ export function ProfileScreen({
                             </Button>
                           )}
                         </div>
+
+                        <div className="mt-3 flex flex-wrap items-center gap-2">
+                          {Date.now() - report.timestamp.getTime() <= 24 * 60 * 60 * 1000 ? (
+                            <>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                className="h-auto py-1 px-2 text-xs"
+                                onClick={() => setEditingReportId(report.id)}
+                              >
+                                <Pencil className="mr-1 h-3 w-3" />
+                                Edit
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="destructive"
+                                size="sm"
+                                className="h-auto py-1 px-2 text-xs"
+                                onClick={() => void handleDeleteReport(report)}
+                              >
+                                <Trash2 className="mr-1 h-3 w-3" />
+                                Delete
+                              </Button>
+                              <span className="text-xs text-muted-foreground">
+                                Available for the first 24 hours
+                              </span>
+                            </>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">
+                              Edit and delete are available only during the first 24 hours.
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </div>
+                    {editingReportId === report.id && (
+                      <MyReportEditor
+                        report={report}
+                        onSave={update => onUpdateReport(report.id, update)}
+                        onCancel={() => setEditingReportId(null)}
+                      />
+                    )}
                   </motion.div>
                 ))}
               </div>

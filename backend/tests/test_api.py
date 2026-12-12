@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -81,6 +81,29 @@ def create_account(
     assert verify_response.status_code == 200
     result = verify_response.json()
     return {"Authorization": f"Bearer {result['accessToken']}"}, result["user"]
+
+
+def create_user_report(client, headers):
+    response = client.post(
+        "/api/reports",
+        headers=headers,
+        json={
+            "title": "New pothole",
+            "description": "A pothole near the bus stop",
+            "imageUrl": "/images/road-1.svg",
+            "district": "Bengaluru",
+            "ward": "Indiranagar",
+            "street": "100 Feet Road",
+            "coordinates": {"lat": 12.9784, "lng": 77.6408},
+            "aiTag": "Road Issue",
+            "aiConfidence": 90,
+            "status": "pending",
+            "severity": 5,
+            "type": "road",
+        },
+    )
+    assert response.status_code == 201
+    return response.json()
 
 
 @pytest.fixture
@@ -365,6 +388,127 @@ def test_report_creation_upvote_and_comment_are_persisted(client, sent_emails):
     assert fetched.json()["userId"] == user["id"]
     assert fetched.json()["upvotes"] == 1
     assert fetched.json()["comments"][0]["author"] == "City Citizen"
+
+
+def test_report_owner_can_edit_report_within_24_hours(client, sent_emails):
+    headers, _ = create_account(client, sent_emails)
+    report = create_user_report(client, headers)
+
+    response = client.patch(
+        f"/api/reports/{report['id']}",
+        headers=headers,
+        json={
+            "title": "Corrected pothole location",
+            "description": "The pothole is beside the bus stop.",
+            "type": "road",
+            "severity": 8,
+            "ward": "Koramangala",
+            "street": "5th Block Main Road",
+            "coordinates": {"lat": 12.9352, "lng": 77.6245},
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["title"] == "Corrected pothole location"
+    assert response.json()["coordinates"] == {"lat": 12.9352, "lng": 77.6245}
+    assert response.json()["priority"] == "high"
+
+
+def test_report_edit_and_delete_are_owner_only_and_expire_after_24_hours(
+    client, sent_emails
+):
+    owner_headers, _ = create_account(client, sent_emails)
+    other_headers, _ = create_account(
+        client, sent_emails, email="other@example.com"
+    )
+    report = create_user_report(client, owner_headers)
+
+    not_owner = client.patch(
+        f"/api/reports/{report['id']}",
+        headers=other_headers,
+        json={
+            "title": "Changed",
+            "description": "Changed",
+            "type": "road",
+            "severity": 5,
+            "ward": "Indiranagar",
+            "street": "100 Feet Road",
+            "coordinates": {"lat": 12.9784, "lng": 77.6408},
+        },
+    )
+    assert not_owner.status_code == 404
+
+    expired_at = datetime.now(timezone.utc) - timedelta(hours=25)
+    with main.database_connection() as connection:
+        payload = connection.execute(
+            "SELECT payload FROM reports WHERE id = ?", (report["id"],)
+        ).fetchone()["payload"]
+    expired_report = main.Report.model_validate_json(payload)
+    # Keep the payload and indexed creation timestamp in sync for this boundary case.
+    expired_report = expired_report.model_copy(update={"timestamp": expired_at})
+    with main.database_connection() as connection:
+        connection.execute(
+            "UPDATE reports SET payload = ?, created_at = ? WHERE id = ?",
+            (
+                main.serialize_report(expired_report),
+                expired_at.isoformat(),
+                report["id"],
+            ),
+        )
+
+    expired_edit = client.patch(
+        f"/api/reports/{report['id']}",
+        headers=owner_headers,
+        json={
+            "title": "Too late",
+            "description": "Too late",
+            "type": "road",
+            "severity": 5,
+            "ward": "Indiranagar",
+            "street": "100 Feet Road",
+            "coordinates": {"lat": 12.9784, "lng": 77.6408},
+        },
+    )
+    expired_delete = client.delete(
+        f"/api/reports/{report['id']}", headers=owner_headers
+    )
+    assert expired_edit.status_code == 403
+    assert expired_delete.status_code == 403
+
+
+def test_report_owner_can_delete_report_and_related_rows_within_24_hours(
+    client, sent_emails
+):
+    owner_headers, _ = create_account(client, sent_emails)
+    other_headers, _ = create_account(
+        client, sent_emails, email="other@example.com"
+    )
+    report = create_user_report(client, owner_headers)
+    client.post(
+        f"/api/reports/{report['id']}/comments",
+        headers=owner_headers,
+        json={"text": "Extra detail"},
+    )
+    client.patch(f"/api/reports/{report['id']}/upvote", headers=owner_headers)
+
+    not_owner = client.delete(
+        f"/api/reports/{report['id']}", headers=other_headers
+    )
+    assert not_owner.status_code == 404
+
+    deleted = client.delete(
+        f"/api/reports/{report['id']}", headers=owner_headers
+    )
+
+    assert deleted.status_code == 204
+    assert client.get(f"/api/reports/{report['id']}").status_code == 404
+    with main.database_connection() as connection:
+        for table in ("comments", "upvotes", "report_upvotes", "report_events"):
+            count = connection.execute(
+                f"SELECT COUNT(*) AS count FROM {table} WHERE report_id = ?",
+                (report["id"],),
+            ).fetchone()["count"]
+            assert count == 0
 
 
 def test_unknown_report_returns_not_found(client, sent_emails):

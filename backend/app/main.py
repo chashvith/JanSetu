@@ -246,6 +246,24 @@ class ReportStatusUpdate(ApiModel):
     note: Annotated[str | None, Field(max_length=2000)] = None
 
 
+class CitizenReportUpdate(ApiModel):
+    title: Annotated[str, Field(min_length=1, max_length=200)]
+    description: Annotated[str, Field(min_length=1, max_length=5000)]
+    type: Literal["road", "garbage", "water", "streetlight", "drainage", "other"]
+    severity: int = Field(ge=1, le=10)
+    ward: Annotated[str, Field(min_length=1, max_length=120)]
+    street: Annotated[str, Field(min_length=1, max_length=200)]
+    coordinates: Coordinates
+
+    @field_validator("title", "description", "ward", "street")
+    @classmethod
+    def text_must_not_be_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("This field cannot be blank")
+        return value
+
+
 class ReportResolution(ApiModel):
     note: Annotated[str, Field(min_length=1, max_length=2000)]
 
@@ -637,6 +655,31 @@ def get_report_or_404(
     return Report.model_validate_json(row["payload"])
 
 
+def get_editable_report_or_404(
+    connection: DatabaseConnection,
+    report_id: str,
+    user: UserIdentity,
+) -> Report:
+    row = connection.execute(
+        "SELECT payload, user_id FROM reports WHERE id = ?"
+        + connection.for_update(),
+        (report_id,),
+    ).fetchone()
+    if row is None or row["user_id"] is None or str(row["user_id"]) != user.id:
+        raise HTTPException(status_code=404, detail="Report not found")
+
+    report = Report.model_validate_json(row["payload"])
+    created_at = report.timestamp
+    if created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=timezone.utc)
+    if datetime.now(timezone.utc) - created_at > timedelta(hours=24):
+        raise HTTPException(
+            status_code=403,
+            detail="Reports can only be edited or deleted within 24 hours of submission.",
+        )
+    return report
+
+
 def hash_password(password: str, salt: bytes) -> str:
     return hashlib.pbkdf2_hmac(
         "sha256", password.encode("utf-8"), salt, PASSWORD_HASH_ITERATIONS
@@ -978,7 +1021,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=[origin.strip() for origin in allowed_origins.split(",") if origin.strip()],
     allow_credentials=True,
-    allow_methods=["GET", "POST", "PATCH"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE"],
     allow_headers=["*"],
 )
 
@@ -1343,6 +1386,77 @@ def create_report(
             ),
         )
     return report
+
+
+@app.patch("/api/reports/{report_id}", response_model=Report)
+def update_owned_report(
+    report_id: Annotated[str, PathParam(min_length=1)],
+    update: CitizenReportUpdate,
+    authorization: Annotated[str | None, Header()] = None,
+) -> Report:
+    with database_connection() as connection:
+        user = resolve_user(connection, authorization)
+        if user is None:
+            raise HTTPException(status_code=401, detail="Authentication required")
+
+        report = get_editable_report_or_404(connection, report_id, user)
+        priority = (
+            "high" if update.severity >= 7
+            else "medium" if update.severity >= 4
+            else "low"
+        )
+        updated_fields = update.model_dump()
+        updated_fields["coordinates"] = update.coordinates
+        updated_fields["priority"] = priority
+        updated = report.model_copy(
+            update=updated_fields
+        )
+        values: dict[str, object] = {
+            "title": updated.title,
+            "description": updated.description,
+            "type": updated.type,
+            "ward": updated.ward,
+            "street": updated.street,
+            "latitude": updated.coordinates.lat,
+            "longitude": updated.coordinates.lng,
+            "severity": updated.severity,
+            "priority": updated.priority,
+            "payload": serialize_report(updated),
+        }
+        assignments = ["payload = ?"]
+        parameters: list[object] = [values.pop("payload")]
+        for column, value in values.items():
+            if connection.has_column("reports", column):
+                assignments.append(f"{column} = ?")
+                parameters.append(value)
+        parameters.extend((report_id, user.id))
+        connection.execute(
+            f"UPDATE reports SET {', '.join(assignments)} "
+            "WHERE id = ? AND user_id = ?",
+            tuple(parameters),
+        )
+        return report_for_user(connection, updated, user)
+
+
+@app.delete("/api/reports/{report_id}", status_code=204)
+def delete_owned_report(
+    report_id: Annotated[str, PathParam(min_length=1)],
+    authorization: Annotated[str | None, Header()] = None,
+) -> None:
+    with database_connection() as connection:
+        user = resolve_user(connection, authorization)
+        if user is None:
+            raise HTTPException(status_code=401, detail="Authentication required")
+
+        get_editable_report_or_404(connection, report_id, user)
+        for table in ("comments", "upvotes", "report_upvotes", "report_events"):
+            connection.execute(
+                f"DELETE FROM {table} WHERE report_id = ?", (report_id,)
+            )
+        connection.execute(
+            "DELETE FROM reports WHERE id = ? AND user_id = ?",
+            (report_id, user.id),
+        )
 
 
 @app.patch("/api/reports/{report_id}/upvote", response_model=Report)

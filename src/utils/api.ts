@@ -77,6 +77,16 @@ export interface StaffMember {
   department: 'GBA' | 'BSWML' | 'BESCOM' | 'BWSSB' | 'SWD';
 }
 
+export interface ReportUpdateInput {
+  title: string;
+  description: string;
+  type: string;
+  severity: number;
+  ward: string;
+  street: string;
+  coordinates: { lat: number; lng: number };
+}
+
 const SESSION_TOKEN_KEY = 'jansetu-session-token';
 const SESSION_REFRESH_TOKEN_KEY = 'jansetu-refresh-token';
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/+$/, '');
@@ -274,6 +284,26 @@ export async function createReport(
     body: JSON.stringify(report),
   });
   return deserializeReport(created);
+}
+
+export async function updateMyReport(
+  reportId: string,
+  update: ReportUpdateInput,
+): Promise<Report> {
+  const updated = await request<ApiReport>(
+    `/reports/${encodeURIComponent(reportId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(update),
+    },
+  );
+  return deserializeReport(updated);
+}
+
+export async function deleteMyReport(reportId: string): Promise<void> {
+  return request<void>(`/reports/${encodeURIComponent(reportId)}`, {
+    method: 'DELETE',
+  });
 }
 
 export async function uploadReportMedia(file: File): Promise<string> {

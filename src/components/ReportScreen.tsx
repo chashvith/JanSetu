@@ -13,6 +13,7 @@ import { ImageWithFallback } from './figma/ImageWithFallback';
 import { analyzeImage, AIAnalysisResult } from '../utils/aiClassification';
 import { isInBengaluru, nearestArea } from '../utils/geo';
 import { VoiceRecorder } from './VoiceRecorder';
+import { ReportLocationPicker } from './ReportLocationPicker';
 import { toast } from 'sonner';
 import { uploadReportMedia } from '../utils/api';
 
@@ -72,6 +73,11 @@ function getReportLocation(
 export function ReportScreen({ user, onSubmit, onCancel }: ReportScreenProps) {
   const [capturedPhoto, setCapturedPhoto] = useState<string>('');
   const [selectedImage, setSelectedImage] = useState<File | null>(null);
+  const [reportCoordinates, setReportCoordinates] = useState(user.coordinates);
+  const [reportArea, setReportArea] = useState(user.area);
+  const [street, setStreet] = useState('Near selected pin');
+  const [isLocating, setIsLocating] = useState(false);
+  const hasManuallyChangedLocation = useRef(false);
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const uploadInputRef = useRef<HTMLInputElement>(null);
   const [issueType, setIssueType] = useState<string>('');
@@ -92,6 +98,40 @@ export function ReportScreen({ user, onSubmit, onCancel }: ReportScreenProps) {
     };
   }, [capturedPhoto]);
 
+  useEffect(() => {
+    let isActive = true;
+    void getReportLocation(user.coordinates, user.area).then(location => {
+      if (isActive && !hasManuallyChangedLocation.current && location.fromCurrentLocation) {
+        setReportCoordinates(location.coordinates);
+        setReportArea(location.area);
+      }
+    });
+    return () => {
+      isActive = false;
+    };
+  }, [user.coordinates, user.area]);
+
+  const handleLocationChange = (coordinates: User['coordinates']) => {
+    hasManuallyChangedLocation.current = true;
+    setReportCoordinates(coordinates);
+    setReportArea(nearestArea(coordinates).name);
+  };
+
+  const handleUseCurrentLocation = async () => {
+    setIsLocating(true);
+    try {
+      const location = await getReportLocation(user.coordinates, user.area);
+      if (!location.fromCurrentLocation) {
+        toast.warning('Could not get your current location. Choose the pin on the map instead.');
+        return;
+      }
+      handleLocationChange(location.coordinates);
+      setReportArea(location.area);
+    } finally {
+      setIsLocating(false);
+    }
+  };
+
   // Trigger AI analysis when photo and description are available
   useEffect(() => {
     if (capturedPhoto && description.length > 3) {
@@ -100,8 +140,8 @@ export function ReportScreen({ user, onSubmit, onCancel }: ReportScreenProps) {
       setTimeout(() => {
         const analysis = analyzeImage(capturedPhoto, description, {
           district: user.district,
-          ward: user.area,
-          coordinates: user.coordinates
+          ward: reportArea,
+          coordinates: reportCoordinates,
         });
         setAiAnalysis(analysis);
         setIssueType(analysis.primaryIssue.toLowerCase());
@@ -109,7 +149,7 @@ export function ReportScreen({ user, onSubmit, onCancel }: ReportScreenProps) {
         setIsAnalyzing(false);
       }, 1500);
     }
-  }, [capturedPhoto, description, user]);
+  }, [capturedPhoto, description, user.district, reportArea, reportCoordinates]);
 
   const handleImageSelected = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.currentTarget.files?.[0];
@@ -144,10 +184,6 @@ export function ReportScreen({ user, onSubmit, onCancel }: ReportScreenProps) {
 
     setIsSubmitting(true);
     try {
-      const location = await getReportLocation(user.coordinates, user.area);
-      if (!location.fromCurrentLocation) {
-        toast.warning('Could not get your current location. Using your saved area.');
-      }
       const imageUrl = await uploadReportMedia(selectedImage);
       const newReport: Omit<Report, 'id' | 'timestamp' | 'upvotes' | 'comments' | 'distance' | 'hasUserUpvoted'> = {
         title: aiAnalysis?.primaryIssue
@@ -157,9 +193,9 @@ export function ReportScreen({ user, onSubmit, onCancel }: ReportScreenProps) {
         imageUrl,
         media: [{ id: imageUrl, type: 'image', url: imageUrl }],
         district: user.district,
-        ward: location.area,
-        street: 'Near your location',
-        coordinates: location.coordinates,
+        ward: reportArea,
+        street,
+        coordinates: reportCoordinates,
         aiTag: aiAnalysis?.primaryIssue || selectedIssueType?.aiTag || 'Unknown',
         aiConfidence: aiAnalysis?.confidence || Math.floor(Math.random() * 15) + 85,
         status: 'pending',
@@ -342,13 +378,42 @@ export function ReportScreen({ user, onSubmit, onCancel }: ReportScreenProps) {
           </div>
         )}
 
-        {/* Auto-filled Location & Time */}
-        <div className="bg-gray-50 rounded-lg p-4 space-y-2">
-          <div className="flex items-center gap-2 text-sm">
-            <MapPin className="w-4 h-4 text-gray-500" />
-            <span className="text-gray-700">{t.location}:</span>
-            <span>{user.area}, {user.coordinates.lat.toFixed(4)}, {user.coordinates.lng.toFixed(4)}</span>
+        {/* Selectable report location */}
+        <section className="rounded-lg border bg-white p-4 space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-semibold">{t.location}</h3>
+              <p className="text-xs text-muted-foreground">Drag the pin or tap the map to set the exact location.</p>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={isLocating}
+              onClick={() => void handleUseCurrentLocation()}
+            >
+              <MapPin className="mr-2 h-4 w-4" />
+              {isLocating ? 'Locating…' : 'Use my location'}
+            </Button>
           </div>
+          <ReportLocationPicker
+            coordinates={reportCoordinates}
+            onChange={handleLocationChange}
+          />
+          <div className="rounded-lg bg-gray-50 p-3 text-sm">
+            <p className="font-medium">{reportArea}, {user.district}</p>
+            <p className="mt-1 break-all font-mono text-xs text-muted-foreground">
+              Latitude {reportCoordinates.lat.toFixed(6)} · Longitude {reportCoordinates.lng.toFixed(6)}
+            </p>
+          </div>
+          <label className="block space-y-1.5 text-sm">
+            Street or nearby landmark
+            <Input value={street} onChange={event => setStreet(event.target.value)} maxLength={200} required />
+          </label>
+        </section>
+
+        {/* Report time */}
+        <div className="bg-gray-50 rounded-lg p-4 space-y-2">
           <div className="flex items-center gap-2 text-sm">
             <Clock className="w-4 h-4 text-gray-500" />
             <span className="text-gray-700">Time:</span>

@@ -370,25 +370,20 @@ export function HomeScreen({
               </p>
 
               <Badge variant="secondary" className="text-xs mb-3">
-                {selectedReport.aiTag} — {selectedReport.aiConfidence}% {t.confidence}
+                {selectedReport.aiTag}
               </Badge>
 
-              {/* Department Routing Info */}
+              {/* Agency suggestion */}
               <div className="bg-secondary border border-primary/15 rounded-2xl p-3 mb-4">
                 <div className="flex items-center gap-2 mb-2">
                   <Building2 className="w-4 h-4 text-primary" />
-                  <span className="text-sm font-medium text-foreground">Department Assignment</span>
+                  <span className="text-sm font-medium text-foreground">Suggested agency</span>
                 </div>
                 <div className="space-y-1">
                   <p className="text-sm text-foreground">
                     <strong>{getDepartmentInfo(selectedReport.type).name}</strong> - {getDepartmentInfo(selectedReport.type).fullName}
                   </p>
-                  <div className="flex items-center gap-2">
-                    <Clock className="w-3 h-3 text-primary" />
-                    <span className="text-xs text-muted-foreground">
-                      Typical response: 24–48 hours
-                    </span>
-                  </div>
+                  <p className="text-xs text-muted-foreground">Staff confirm the assignment.</p>
                 </div>
               </div>
 

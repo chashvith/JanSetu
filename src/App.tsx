@@ -277,7 +277,7 @@ export default function App() {
       toast.success(
         `🎉 ${translations[user.language].reportSubmitted} #${report.id.slice(-4)}`,
         {
-          description: `Routed to ${getDepartmentName(report.type)} for action`,
+          description: `Suggested agency: ${getDepartmentName(report.type)}. Staff will confirm assignment.`,
           duration: 4000,
         }
       );
@@ -526,6 +526,7 @@ export default function App() {
                   {currentScreen === 'report' && (
                     <ReportScreen
                       user={user}
+                      reports={reports}
                       onSubmit={handleAddReport}
                       onCancel={() => setCurrentScreen('home')}
                     />

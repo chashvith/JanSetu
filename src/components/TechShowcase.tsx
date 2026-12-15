@@ -1,5 +1,5 @@
 import React from 'react';
-import { Brain, MapPin, Mic, Building2, BarChart3, Shield } from 'lucide-react';
+import { Brain, MapPin, Building2, BarChart3, CopyCheck } from 'lucide-react';
 import { motion } from 'motion/react';
 import { Card } from './ui/card';
 import { Badge } from './ui/badge';
@@ -11,46 +11,39 @@ interface TechShowcaseProps {
 export function TechShowcase({ language }: TechShowcaseProps) {
   const features = [
     {
-      icon: Brain,
-      title: 'AI-Powered Classification',
-      description: 'Automatically detects issue type with 90%+ accuracy using advanced computer vision',
-      color: 'bg-purple-50 text-purple-700',
-      iconColor: 'text-purple-600'
-    },
-    {
-      icon: MapPin,
-      title: 'Smart GPS Tagging',
-      description: 'Precise location detection with automatic ward and district identification',
+      icon: CopyCheck,
+      title: 'Possible Duplicate Checks',
+      description: 'Flags nearby open reports with the same category and similar wording. Residents and staff review matches; reports are never blocked automatically.',
       color: 'bg-blue-50 text-blue-700',
       iconColor: 'text-blue-600'
     },
     {
-      icon: Mic,
-      title: 'Voice Recognition',
-      description: 'Multi-language voice notes with real-time transcription support',
-      color: 'bg-green-50 text-green-700',
-      iconColor: 'text-green-600'
+      icon: Brain,
+      title: 'Explainable Triage Suggestions',
+      description: 'Shows matched description keywords and a suggested issue category. It does not analyze images or make the final decision.',
+      color: 'bg-purple-50 text-purple-700',
+      iconColor: 'text-purple-600'
     },
     {
       icon: Building2,
-      title: 'Department Routing',
-      description: 'Intelligent routing to appropriate municipal departments based on issue type',
+      title: 'Agency Routing Suggestions',
+      description: 'Suggests an agency from the selected issue category. Staff confirm the assignment and take action.',
       color: 'bg-orange-50 text-orange-700',
       iconColor: 'text-orange-600'
     },
     {
-      icon: BarChart3,
-      title: 'Real-time Analytics',
-      description: 'Live dashboard with issue trends, resolution metrics, and performance insights',
-      color: 'bg-cyan-50 text-cyan-700',
-      iconColor: 'text-cyan-600'
+      icon: MapPin,
+      title: 'Location-Aware Reports',
+      description: 'Residents can set a report location with GPS or adjust the pin before submitting.',
+      color: 'bg-green-50 text-green-700',
+      iconColor: 'text-green-600'
     },
     {
-      icon: Shield,
-      title: 'Tamper Detection',
-      description: 'AI-based verification system to prevent fake reports and ensure data integrity',
-      color: 'bg-red-50 text-red-700',
-      iconColor: 'text-red-600'
+      icon: BarChart3,
+      title: 'Measured Service Insights',
+      description: 'Shows counts from available reports. Hotspot analysis will follow once report location and quality data are reliable.',
+      color: 'bg-cyan-50 text-cyan-700',
+      iconColor: 'text-cyan-600'
     }
   ];
 
@@ -59,7 +52,7 @@ export function TechShowcase({ language }: TechShowcaseProps) {
       <div className="text-center mb-6">
         <h2 className="text-xl font-bold text-primary mb-2">Technology Features</h2>
         <p className="text-sm text-muted-foreground">
-          Powered by AI and Smart City Technologies
+          AI suggestions; people make decisions
         </p>
       </div>
 

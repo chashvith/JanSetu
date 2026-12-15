@@ -1,4 +1,4 @@
-import React, { useRef, useState, useEffect } from 'react';
+import React, { useMemo, useRef, useState, useEffect } from 'react';
 import { Camera, MapPin, Clock, Mic, X, Brain, AlertTriangle, Upload } from 'lucide-react';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
@@ -10,7 +10,7 @@ import { motion } from 'motion/react';
 import { Report, User } from '../App';
 import { translations } from './translations';
 import { ImageWithFallback } from './figma/ImageWithFallback';
-import { analyzeImage, AIAnalysisResult } from '../utils/aiClassification';
+import { findPotentialDuplicates, suggestReportClassification } from '../utils/aiClassification';
 import { isInBengaluru, nearestArea } from '../utils/geo';
 import { VoiceRecorder } from './VoiceRecorder';
 import { ReportLocationPicker } from './ReportLocationPicker';
@@ -19,6 +19,7 @@ import { uploadReportMedia } from '../utils/api';
 
 interface ReportScreenProps {
   user: User;
+  reports: Report[];
   onSubmit: (report: Omit<Report, 'id' | 'timestamp' | 'upvotes' | 'comments' | 'distance' | 'hasUserUpvoted'>) => Promise<boolean>;
   onCancel: () => void;
 }
@@ -70,7 +71,7 @@ function getReportLocation(
   });
 }
 
-export function ReportScreen({ user, onSubmit, onCancel }: ReportScreenProps) {
+export function ReportScreen({ user, reports, onSubmit, onCancel }: ReportScreenProps) {
   const [capturedPhoto, setCapturedPhoto] = useState<string>('');
   const [selectedImage, setSelectedImage] = useState<File | null>(null);
   const [reportCoordinates, setReportCoordinates] = useState(user.coordinates);
@@ -84,11 +85,17 @@ export function ReportScreen({ user, onSubmit, onCancel }: ReportScreenProps) {
   const [severity, setSeverity] = useState<number[]>([5]);
   const [description, setDescription] = useState<string>('');
   const [hasVoiceNote, setHasVoiceNote] = useState(false);
-  const [aiAnalysis, setAiAnalysis] = useState<AIAnalysisResult | null>(null);
-  const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const t = translations[user.language];
+  const reportSuggestion = useMemo(
+    () => suggestReportClassification(description),
+    [description],
+  );
+  const potentialDuplicates = useMemo(
+    () => findPotentialDuplicates(reports, issueType, description, reportCoordinates),
+    [reports, issueType, description, reportCoordinates],
+  );
 
   useEffect(() => {
     return () => {
@@ -132,25 +139,6 @@ export function ReportScreen({ user, onSubmit, onCancel }: ReportScreenProps) {
     }
   };
 
-  // Trigger AI analysis when photo and description are available
-  useEffect(() => {
-    if (capturedPhoto && description.length > 3) {
-      setIsAnalyzing(true);
-      // Simulate AI processing delay
-      setTimeout(() => {
-        const analysis = analyzeImage(capturedPhoto, description, {
-          district: user.district,
-          ward: reportArea,
-          coordinates: reportCoordinates,
-        });
-        setAiAnalysis(analysis);
-        setIssueType(analysis.primaryIssue.toLowerCase());
-        setSeverity([analysis.severity]);
-        setIsAnalyzing(false);
-      }, 1500);
-    }
-  }, [capturedPhoto, description, user.district, reportArea, reportCoordinates]);
-
   const handleImageSelected = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.currentTarget.files?.[0];
     event.currentTarget.value = '';
@@ -186,9 +174,7 @@ export function ReportScreen({ user, onSubmit, onCancel }: ReportScreenProps) {
     try {
       const imageUrl = await uploadReportMedia(selectedImage);
       const newReport: Omit<Report, 'id' | 'timestamp' | 'upvotes' | 'comments' | 'distance' | 'hasUserUpvoted'> = {
-        title: aiAnalysis?.primaryIssue
-          ? `${aiAnalysis.primaryIssue} issue detected`
-          : `${selectedIssueType?.aiTag} reported`,
+        title: `${selectedIssueType?.aiTag} reported`,
         description: description || `${selectedIssueType?.aiTag} issue reported via JanSetu`,
         imageUrl,
         media: [{ id: imageUrl, type: 'image', url: imageUrl }],
@@ -196,13 +182,13 @@ export function ReportScreen({ user, onSubmit, onCancel }: ReportScreenProps) {
         ward: reportArea,
         street,
         coordinates: reportCoordinates,
-        aiTag: aiAnalysis?.primaryIssue || selectedIssueType?.aiTag || 'Unknown',
-        aiConfidence: aiAnalysis?.confidence || Math.floor(Math.random() * 15) + 85,
+        aiTag: selectedIssueType?.aiTag || 'Unknown',
+        aiConfidence: 0,
         status: 'pending',
-        severity: aiAnalysis?.severity || severity[0],
+        severity: severity[0],
         type: issueType,
         userId: 'current-user',
-        priority: (aiAnalysis?.priority === 'critical' ? 'high' : aiAnalysis?.priority) || (severity[0] >= 7 ? 'high' : severity[0] >= 4 ? 'medium' : 'low')
+        priority: severity[0] >= 7 ? 'high' : severity[0] >= 4 ? 'medium' : 'low'
       };
       await onSubmit(newReport);
     } catch (error) {
@@ -309,72 +295,57 @@ export function ReportScreen({ user, onSubmit, onCancel }: ReportScreenProps) {
           </div>
         </div>
 
-        {/* AI Analysis Section */}
-        {(aiAnalysis || isAnalyzing) && (
+        {description.trim().length > 3 && (
           <div className="bg-gradient-to-r from-blue-50 to-purple-50 rounded-lg p-4 border border-blue-200">
             <div className="flex items-center gap-2 mb-3">
               <Brain className="w-5 h-5 text-blue-600" />
-              <h3 className="font-medium text-blue-900">AI Analysis</h3>
-              {isAnalyzing && (
-                <div className="animate-pulse text-sm text-blue-600">Processing...</div>
-              )}
+              <h3 className="font-medium text-blue-900">Triage suggestion</h3>
             </div>
-            
-            {isAnalyzing ? (
-              <div className="space-y-2">
-                <div className="animate-pulse bg-blue-200 h-4 rounded w-3/4"></div>
-                <div className="animate-pulse bg-blue-200 h-4 rounded w-1/2"></div>
-                <div className="animate-pulse bg-blue-200 h-4 rounded w-2/3"></div>
+            {reportSuggestion ? (
+              <div className="space-y-2 text-sm">
+                <p>Suggested issue: <strong>{reportSuggestion.issueLabel}</strong></p>
+                <p>Suggested agency: <strong>{reportSuggestion.department}</strong></p>
+                <p className="text-gray-600">
+                  Matched words: {reportSuggestion.matchedKeywords.join(', ')}.
+                  This is a keyword-based suggestion, not an image assessment or final decision.
+                </p>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setIssueType(reportSuggestion.issueType)}
+                >
+                  Use suggested issue type
+                </Button>
               </div>
-            ) : aiAnalysis && (
-              <div className="space-y-3">
-                <div className="flex items-center gap-2">
-                  <Badge 
-                    className={`text-xs ${
-                      aiAnalysis.priority === 'critical' ? 'bg-red-100 text-red-800' :
-                      aiAnalysis.priority === 'high' ? 'bg-orange-100 text-orange-800' :
-                      aiAnalysis.priority === 'medium' ? 'bg-yellow-100 text-yellow-800' :
-                      'bg-green-100 text-green-800'
-                    }`}
-                  >
-                    {aiAnalysis.priority.toUpperCase()} PRIORITY
-                  </Badge>
-                  <span className="text-sm text-gray-600">
-                    {aiAnalysis.confidence}% confidence
-                  </span>
-                </div>
-                
-                <div className="text-sm space-y-1">
-                  <p><strong>Detected:</strong> {aiAnalysis.primaryIssue}</p>
-                  <p><strong>Department:</strong> {aiAnalysis.suggestedDepartment}</p>
-                  <p><strong>Est. Resolution:</strong> {aiAnalysis.estimatedResolutionTime}</p>
-                </div>
-                
-                {aiAnalysis.riskFactors.length > 0 && (
-                  <div className="flex items-start gap-2">
-                    <AlertTriangle className="w-4 h-4 text-orange-500 mt-0.5 flex-shrink-0" />
-                    <div className="text-sm">
-                      <strong>Risk Factors:</strong>
-                      <ul className="text-gray-600 mt-1">
-                        {aiAnalysis.riskFactors.map((risk, index) => (
-                          <li key={index}>• {risk}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  </div>
-                )}
-                
-                {aiAnalysis.keywords.length > 0 && (
-                  <div className="flex flex-wrap gap-1">
-                    {aiAnalysis.keywords.map((keyword, index) => (
-                      <Badge key={index} variant="secondary" className="text-xs">
-                        {keyword}
-                      </Badge>
-                    ))}
-                  </div>
-                )}
-              </div>
+            ) : (
+              <p className="text-sm text-gray-600">
+                No issue type could be suggested from these words. Choose the category yourself.
+              </p>
             )}
+          </div>
+        )}
+
+        {potentialDuplicates.length > 0 && (
+          <div className="rounded-lg border border-amber-300 bg-amber-50 p-4" role="status">
+            <div className="mb-2 flex items-center gap-2 text-amber-900">
+              <AlertTriangle className="h-4 w-4" />
+              <h3 className="font-medium">Possible matching reports</h3>
+            </div>
+            <p className="mb-3 text-sm text-amber-900">
+              These open reports have a similar description and are within 300 m. Review them before submitting; this check can miss matches or flag unrelated reports.
+            </p>
+            <ul className="space-y-2">
+              {potentialDuplicates.map(({ report, distanceMeters }) => (
+                <li key={report.id} className="text-sm text-amber-950">
+                  <span className="font-medium">{report.title}</span>
+                  <span className="block text-xs text-amber-800">
+                    {report.ward} · {distanceMeters} m away · {report.status.replace('_', ' ')}
+                  </span>
+                </li>
+              ))}
+            </ul>
+            <p className="mt-3 text-xs text-amber-800">You can still submit a new report if this is a separate issue.</p>
           </div>
         )}
 
@@ -461,8 +432,8 @@ export function ReportScreen({ user, onSubmit, onCancel }: ReportScreenProps) {
         {/* Description */}
         <div>
           <label className="block text-sm mb-2">
-            {t.description} {!aiAnalysis && capturedPhoto && (
-              <span className="text-blue-600 text-xs">• Add description for AI analysis</span>
+            {t.description} {!reportSuggestion && capturedPhoto && (
+              <span className="text-blue-600 text-xs">• Add a description to see a category suggestion</span>
             )}
           </label>
           <Textarea

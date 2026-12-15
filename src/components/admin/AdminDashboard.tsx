@@ -531,7 +531,7 @@ function StatsPage() {
         <StatCard label="Open reports" value={stats.openCount} icon={<ClipboardList className="h-5 w-5" />} accent="violet" />
         <StatCard label="Resolved reports" value={stats.resolvedCount} icon={<CheckCircle2 className="h-5 w-5" />} accent="green" />
         <StatCard label="Avg. resolution" value={stats.averageResolutionHours === null ? '—' : `${stats.averageResolutionHours.toFixed(1)}h`} icon={<BarChart3 className="h-5 w-5" />} accent="orange" />
-        <StatCard label="SLA breaches · 5 days" value={stats.slaBreaches} icon={<AlertTriangle className="h-5 w-5" />} accent="red" />
+        <StatCard label="Open reports >5 days" value={stats.slaBreaches} icon={<AlertTriangle className="h-5 w-5" />} accent="red" />
       </div>
       <div className="grid gap-5 xl:grid-cols-2">
         <ChartCard title="Reports by area">

@@ -66,4 +66,7 @@ pytest backend/tests
 
 ## Notes
 - Onboarding uses real browser geolocation. Outside Bengaluru (or if denied) it falls back to picking an area.
-- AI tagging is still demo/simulated. Offline submission queueing is not implemented yet.
+- Report triage is a deterministic keyword-based suggestion from the description; it does not analyze images or assign priority. Residents choose the report category and severity, and staff confirm agency assignment.
+- Duplicate checks only flag possible matches using category, nearby coordinates, and overlapping description words. They are advisory and do not block submissions.
+- Analytics counts reflect currently loaded reports and may include sample data in demo mode. Resolution times are calculated only when a resolved report has a recorded resolution timestamp; classification accuracy and resident satisfaction are not measured. Hotspot analysis is deferred until report locations and records are reliable enough for area comparisons.
+- Offline submission queueing is not implemented yet.

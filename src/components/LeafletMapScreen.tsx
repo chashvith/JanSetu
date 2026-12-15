@@ -221,7 +221,7 @@ export function LeafletMapScreen({ reports, user, onReportSelect, onUpvote }: Le
               border-radius: 8px;
               font-size: 11px;
             ">
-              ${report.aiTag} - ${report.aiConfidence}%
+              ${report.aiTag}
             </span>
           </div>
           
@@ -381,7 +381,7 @@ export function LeafletMapScreen({ reports, user, onReportSelect, onUpvote }: Le
                 </p>
 
                 <Badge variant="secondary" className="text-xs mb-3">
-                  {selectedPin.aiTag} — {selectedPin.aiConfidence}% {t.confidence}
+                  {selectedPin.aiTag}
                 </Badge>
 
                 <p className="text-sm mb-4">{selectedPin.description}</p>

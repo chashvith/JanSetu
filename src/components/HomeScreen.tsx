@@ -6,7 +6,12 @@ import { Badge } from './ui/badge';
 import { Textarea } from './ui/textarea';
 import { motion, AnimatePresence } from 'motion/react';
 import { Report, Comment, User } from '../App';
-import { translations } from './translations';
+import {
+  translations,
+  translateIssueTag,
+  translatePriority,
+  translateStatus,
+} from './translations';
 import { ImageWithFallback } from './figma/ImageWithFallback';
 import { MediaCarousel } from './MediaCarousel';
 import { BRAND } from '../brand';
@@ -45,12 +50,12 @@ export function HomeScreen({
 
   const getDepartmentInfo = (issueType: string) => {
     const departments: Record<string, { name: string; fullName: string; color: string }> = {
-      'road': { name: BRAND.authorityShort, fullName: `${BRAND.authority} — Roads & Infrastructure`, color: 'bg-blue-100 text-foreground' },
-      'garbage': { name: 'BSWML', fullName: 'Bengaluru Solid Waste Management Ltd', color: 'bg-emerald-100 text-emerald-800' },
-      'streetlight': { name: 'BESCOM', fullName: 'Bangalore Electricity Supply Company', color: 'bg-yellow-100 text-yellow-800' },
-      'water': { name: 'BWSSB', fullName: 'Bangalore Water Supply & Sewerage Board', color: 'bg-cyan-100 text-cyan-800' },
-      'drainage': { name: 'SWD', fullName: `${BRAND.authorityShort} — Storm Water Drains`, color: 'bg-purple-100 text-purple-800' },
-      'other': { name: BRAND.authorityShort, fullName: BRAND.authority, color: 'bg-gray-100 text-gray-800' }
+      'road': { name: BRAND.authorityShort, fullName: t.deptRoadsDesc, color: 'bg-blue-100 text-foreground' },
+      'garbage': { name: 'BSWML', fullName: t.deptGarbageDesc, color: 'bg-emerald-100 text-emerald-800' },
+      'streetlight': { name: 'BESCOM', fullName: t.deptStreetlightDesc, color: 'bg-yellow-100 text-yellow-800' },
+      'water': { name: 'BWSSB', fullName: t.deptWaterDesc, color: 'bg-cyan-100 text-cyan-800' },
+      'drainage': { name: 'SWD', fullName: t.deptDrainageDesc, color: 'bg-purple-100 text-purple-800' },
+      'other': { name: BRAND.authorityShort, fullName: t.authorityName, color: 'bg-gray-100 text-gray-800' }
     };
     return departments[issueType.toLowerCase()] || departments.other;
   };
@@ -81,15 +86,7 @@ export function HomeScreen({
     }
   };
 
-  const getStatusText = (status: Report['status']) => {
-    switch (status) {
-      case 'pending': return t.statusPending;
-      case 'acknowledged': return 'Acknowledged';
-      case 'in_progress': return t.statusInProgress;
-      case 'resolved': return t.statusResolved;
-      default: return status;
-    }
-  };
+  const getStatusText = (status: Report['status']) => translateStatus(status, t);
 
   const filteredReports = reports
     .filter(report => 
@@ -152,15 +149,15 @@ export function HomeScreen({
             <img src={BRAND.logo} alt="" className="h-11 w-11 rounded-2xl shadow-lg" />
             <div>
               <h1 className="text-xl font-extrabold leading-tight tracking-tight">{BRAND.name}</h1>
-              <p className="flex items-center gap-1 text-xs text-white/75"><MapPin className="h-3 w-3" />{user.area}, {BRAND.city}</p>
+              <p className="flex items-center gap-1 text-xs text-white/75"><MapPin className="h-3 w-3" />{user.area}, {t.cityName}</p>
             </div>
           </div>
         </div>
         <div className="relative mt-5 grid grid-cols-3 gap-2.5 text-center">
           {[
-            { v: filteredReports.length, l: 'Open near you' },
-            { v: resolvedCount, l: 'Fixed' },
-            { v: filteredReports.reduce((n, r) => n + r.upvotes, 0), l: 'Voices' },
+            { v: filteredReports.length, l: t.openNearYou },
+            { v: resolvedCount, l: t.fixed },
+            { v: filteredReports.reduce((n, r) => n + r.upvotes, 0), l: t.voices },
           ].map((x) => (
             <div key={x.l} className="rounded-2xl bg-white/12 px-2 py-2.5 backdrop-blur ring-1 ring-white/15">
               <div className="text-xl font-extrabold">{x.v}</div>
@@ -185,7 +182,7 @@ export function HomeScreen({
 
       <div className="px-4 pt-5 pb-1 flex items-center justify-between">
         <h2 className="text-base font-bold text-foreground">{t.localFeed}</h2>
-        <span className="text-xs text-muted-foreground">Nearest first</span>
+        <span className="text-xs text-muted-foreground">{t.nearestFirst}</span>
       </div>
 
       {/* Reports Feed */}
@@ -204,10 +201,10 @@ export function HomeScreen({
               />
               <div className="pointer-events-none absolute inset-x-0 top-0 flex items-start justify-between p-3">
                 <span className="rounded-full bg-white/90 px-2.5 py-1 text-xs font-semibold text-foreground shadow">
-                  {issueIcon[report.type] || '📍'} {report.aiTag}
+                  {issueIcon[report.type] || '📍'} {translateIssueTag(report.type, report.aiTag, t)}
                 </span>
                 <span className={`rounded-full px-2.5 py-1 text-xs font-semibold shadow ${getStatusColor(report.status)}`}>
-                  {getStatusText(report.status).replace('Status: ', '').replace('स्थिति: ', '')}
+                  {translateStatus(report.status, t, true)}
                 </span>
               </div>
             </div>
@@ -219,10 +216,10 @@ export function HomeScreen({
               {report.status === 'resolved' && (report.resolutionNote || report.resolutionImageUrl) && (
                 <div className="mt-3 flex gap-3 rounded-xl border border-emerald-100 bg-emerald-50/70 p-2.5">
                   {report.resolutionImageUrl && (
-                    <img src={report.resolutionImageUrl} alt="Completed repair" className="h-14 w-14 rounded-lg object-cover" />
+                    <img src={report.resolutionImageUrl} alt={t.completedRepair} className="h-14 w-14 rounded-lg object-cover" />
                   )}
                   <div className="min-w-0">
-                    <p className="text-xs font-bold text-emerald-800">Marked resolved</p>
+                    <p className="text-xs font-bold text-emerald-800">{t.markedResolved}</p>
                     {report.resolutionNote && <p className="mt-0.5 line-clamp-2 text-xs text-emerald-900">{report.resolutionNote}</p>}
                   </div>
                 </div>
@@ -250,8 +247,8 @@ export function HomeScreen({
                   <MessageCircle className="h-4 w-4" />{report.comments.length}
                 </span>
                 {report.priority && (
-                  <span className="ml-auto flex items-center gap-1.5 text-xs font-semibold capitalize text-muted-foreground">
-                    <span className={`h-2 w-2 rounded-full ${priorityDot[report.priority]}`} />{report.priority}
+                  <span className="ml-auto flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
+                    <span className={`h-2 w-2 rounded-full ${priorityDot[report.priority]}`} />{translatePriority(report.priority, t)}
                   </span>
                 )}
               </div>
@@ -262,7 +259,7 @@ export function HomeScreen({
         {filteredReports.length === 0 && (
           <div className="py-16 text-center text-muted-foreground">
             <p className="text-4xl mb-2">🔍</p>
-            <p>No reports match your search.</p>
+            <p>{t.noReportsMatch}</p>
           </div>
         )}
       </div>
@@ -278,7 +275,7 @@ export function HomeScreen({
             className="fixed bottom-28 right-4 z-[9999] bg-primary text-white px-5 py-3 rounded-2xl shadow-xl flex items-center gap-2 max-w-xs"
           >
             <CheckCircle className="w-5 h-5" />
-            <span className="font-medium">Upvoted successfully!</span>
+            <span className="font-medium">{t.upvotedSuccessfully}</span>
           </motion.div>
         )}
       </AnimatePresence>
@@ -295,7 +292,7 @@ export function HomeScreen({
           >
             <MessageCircle className="w-5 h-5" />
             <div className="flex flex-col">
-              <span className="font-medium">Comment added!</span>
+              <span className="font-medium">{t.commentAdded}</span>
               <span className="text-sm opacity-90 truncate">{tempComment}</span>
             </div>
           </motion.div>
@@ -347,10 +344,10 @@ export function HomeScreen({
               <div className="overflow-hidden rounded-lg border border-emerald-100">
                 <img
                   src={selectedReport.resolutionImageUrl}
-                  alt="Completed repair"
+                  alt={t.completedRepair}
                   className="aspect-video w-full object-cover"
                 />
-                <p className="px-3 py-2 text-xs font-semibold text-emerald-800">After photo</p>
+                <p className="px-3 py-2 text-xs font-semibold text-emerald-800">{t.afterPhoto}</p>
               </div>
             )}
 
@@ -370,27 +367,27 @@ export function HomeScreen({
               </p>
 
               <Badge variant="secondary" className="text-xs mb-3">
-                {selectedReport.aiTag}
+                {translateIssueTag(selectedReport.type, selectedReport.aiTag, t)}
               </Badge>
 
               {/* Agency suggestion */}
               <div className="bg-secondary border border-primary/15 rounded-2xl p-3 mb-4">
                 <div className="flex items-center gap-2 mb-2">
                   <Building2 className="w-4 h-4 text-primary" />
-                  <span className="text-sm font-medium text-foreground">Suggested agency</span>
+                  <span className="text-sm font-medium text-foreground">{t.suggestedAgency}</span>
                 </div>
                 <div className="space-y-1">
                   <p className="text-sm text-foreground">
                     <strong>{getDepartmentInfo(selectedReport.type).name}</strong> - {getDepartmentInfo(selectedReport.type).fullName}
                   </p>
-                  <p className="text-xs text-muted-foreground">Staff confirm the assignment.</p>
+                  <p className="text-xs text-muted-foreground">{t.staffConfirmAssignment}</p>
                 </div>
               </div>
 
               <p className="text-sm mb-4">{selectedReport.description}</p>
               {selectedReport.resolutionNote && (
                 <div className="mb-4 rounded-xl border border-emerald-100 bg-emerald-50 p-3">
-                  <p className="text-sm font-semibold text-emerald-800">Resolution update</p>
+                  <p className="text-sm font-semibold text-emerald-800">{t.resolutionUpdate}</p>
                   <p className="mt-1 text-sm text-emerald-900">{selectedReport.resolutionNote}</p>
                 </div>
               )}
@@ -399,9 +396,9 @@ export function HomeScreen({
               <div className="bg-gray-50 rounded-lg p-3 mb-4">
                 <div className="flex items-center gap-2 text-sm text-muted-foreground">
                   <Mic className="w-4 h-4" />
-                  <span>Voice note (2:30)</span>
+                  <span>{t.voiceNote} (2:30)</span>
                   <Button variant="ghost" size="sm" className="h-auto py-1 px-2 ml-auto">
-                    Play
+                    {t.play}
                   </Button>
                 </div>
               </div>
@@ -424,7 +421,7 @@ export function HomeScreen({
 
               <Button variant="outline" size="sm">
                 <Flag className="w-4 h-4 mr-1" />
-                Flag
+                {t.flag}
               </Button>
             </div>
 

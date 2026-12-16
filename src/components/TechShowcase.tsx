@@ -3,45 +3,47 @@ import { Brain, MapPin, Building2, BarChart3, CopyCheck } from 'lucide-react';
 import { motion } from 'motion/react';
 import { Card } from './ui/card';
 import { Badge } from './ui/badge';
+import { Language, translations } from './translations';
 
 interface TechShowcaseProps {
-  language: string;
+  language: Language;
 }
 
 export function TechShowcase({ language }: TechShowcaseProps) {
+  const t = translations[language];
   const features = [
     {
       icon: CopyCheck,
-      title: 'Possible Duplicate Checks',
-      description: 'Flags nearby open reports with the same category and similar wording. Residents and staff review matches; reports are never blocked automatically.',
+      title: t.techDupTitle,
+      description: t.techDupDesc,
       color: 'bg-blue-50 text-blue-700',
       iconColor: 'text-blue-600'
     },
     {
       icon: Brain,
-      title: 'Explainable Triage Suggestions',
-      description: 'Shows matched description keywords and a suggested issue category. It does not analyze images or make the final decision.',
+      title: t.techTriageTitle,
+      description: t.techTriageDesc,
       color: 'bg-purple-50 text-purple-700',
       iconColor: 'text-purple-600'
     },
     {
       icon: Building2,
-      title: 'Agency Routing Suggestions',
-      description: 'Suggests an agency from the selected issue category. Staff confirm the assignment and take action.',
+      title: t.techAgencyTitle,
+      description: t.techAgencyDesc,
       color: 'bg-orange-50 text-orange-700',
       iconColor: 'text-orange-600'
     },
     {
       icon: MapPin,
-      title: 'Location-Aware Reports',
-      description: 'Residents can set a report location with GPS or adjust the pin before submitting.',
+      title: t.techLocTitle,
+      description: t.techLocDesc,
       color: 'bg-green-50 text-green-700',
       iconColor: 'text-green-600'
     },
     {
       icon: BarChart3,
-      title: 'Measured Service Insights',
-      description: 'Shows counts from available reports. Hotspot analysis will follow once report location and quality data are reliable.',
+      title: t.techInsightsTitle,
+      description: t.techInsightsDesc,
       color: 'bg-cyan-50 text-cyan-700',
       iconColor: 'text-cyan-600'
     }
@@ -50,9 +52,9 @@ export function TechShowcase({ language }: TechShowcaseProps) {
   return (
     <div className="p-4 space-y-4">
       <div className="text-center mb-6">
-        <h2 className="text-xl font-bold text-primary mb-2">Technology Features</h2>
+        <h2 className="text-xl font-bold text-primary mb-2">{t.techTitle}</h2>
         <p className="text-sm text-muted-foreground">
-          AI suggestions; people make decisions
+          {t.techSubtitle}
         </p>
       </div>
 
@@ -81,7 +83,7 @@ export function TechShowcase({ language }: TechShowcaseProps) {
 
       <div className="text-center pt-4">
         <Badge variant="outline" className="bg-gradient-to-r from-blue-50 to-purple-50">
-          Powered by team The Black Pearl
+          {t.poweredByTeam}
         </Badge>
       </div>
     </div>

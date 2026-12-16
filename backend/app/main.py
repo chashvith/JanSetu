@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets
@@ -37,6 +38,22 @@ from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import Connection, Engine, MappingResult, RowMapping
 from sqlalchemy.engine.url import make_url
 from sqlalchemy.exc import ArgumentError, IntegrityError
+
+from backend.app.image_similarity import (
+    MAX_HASH_DISTANCE,
+    hash_distance,
+    perceptual_hash,
+    visual_similarity_score,
+)
+from backend.app.image_embedding import (
+    IMAGE_EMBEDDING_MODEL,
+    MIN_IMAGE_EMBEDDING_SIMILARITY,
+    ImageEmbeddingUnavailable,
+    cosine_similarity,
+    compute_image_embedding,
+    is_image_relevant,
+)
+from backend.app.photo_quality import is_blurry_image
 
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
@@ -124,7 +141,7 @@ class UserPreferences(ApiModel):
     district: Annotated[str, Field(min_length=1, max_length=100)]
     area: Annotated[str, Field(min_length=1, max_length=100)]
     coordinates: Coordinates
-    language: Literal["english", "kannada", "hindi", "tamil", "telugu"]
+    language: Literal["english", "kannada", "hindi", "tamil", "telugu", "malayalam"]
     is_online: bool = True
 
 
@@ -215,6 +232,11 @@ class ReportCreate(ApiModel):
     type: str
     is_tamper_detected: bool | None = None
     priority: Literal["high", "medium", "low"] | None = None
+    urgency: Literal["high", "medium", "low"] | None = None
+    recommended_severity: int | None = Field(default=None, ge=1, le=10)
+    recommended_urgency: Literal["high", "medium", "low"] | None = None
+    triage_reason: str | None = None
+    triage_overridden: bool = False
 
     @field_validator("image_url")
     @classmethod
@@ -244,6 +266,11 @@ class Report(ReportCreate):
 class ReportStatusUpdate(ApiModel):
     status: Literal["pending", "acknowledged", "in_progress", "resolved"]
     note: Annotated[str | None, Field(max_length=2000)] = None
+
+
+class ReportTriageUpdate(ApiModel):
+    severity: int = Field(ge=1, le=10)
+    urgency: Literal["high", "medium", "low"]
 
 
 class CitizenReportUpdate(ApiModel):
@@ -317,6 +344,27 @@ class CommentCreate(ApiModel):
 
 class MediaUploadResponse(ApiModel):
     url: str
+    image_embedding_indexed: bool
+    image_embedding_message: str | None = None
+
+
+class ImageDuplicateCandidate(ApiModel):
+    report_id: str
+    title: str
+    image_url: str
+    ward: str
+    status: Literal["pending", "acknowledged", "in_progress", "resolved"]
+    distance_meters: int
+    similarity_score: int
+    match_method: Literal["ai_embedding", "perceptual_hash"]
+
+
+class ImageDuplicateCheckResponse(ApiModel):
+    candidates: list[ImageDuplicateCandidate]
+    ai_model_available: bool
+    ai_model_notice: str | None = None
+    photo_warnings: list[Literal["blurry", "possibly_irrelevant"]]
+    photo_relevance_available: bool
 
 
 def media_directory() -> Path:
@@ -443,6 +491,78 @@ def serialize_report(report: Report) -> str:
     return report.model_dump_json(by_alias=True, exclude={"has_user_upvoted"})
 
 
+def distance_meters(
+    first: Coordinates,
+    second: Coordinates,
+) -> int:
+    latitude_delta = math.radians(second.lat - first.lat)
+    longitude_delta = math.radians(second.lng - first.lng)
+    first_latitude = math.radians(first.lat)
+    second_latitude = math.radians(second.lat)
+    haversine = (
+        math.sin(latitude_delta / 2) ** 2
+        + math.cos(first_latitude)
+        * math.cos(second_latitude)
+        * math.sin(longitude_delta / 2) ** 2
+    )
+    return round(
+        2 * 6_371_000 * math.asin(math.sqrt(min(1, haversine)))
+    )
+
+
+def recommend_report_triage(
+    report_type: str,
+    title: str,
+    description: str,
+    submitted_severity: int,
+    upvotes: int = 0,
+) -> tuple[int, Literal["high", "medium", "low"], str]:
+    text = f"{title} {description}".casefold()
+    type_base = {
+        "water": 7,
+        "drainage": 7,
+        "road": 6,
+        "garbage": 5,
+        "streetlight": 4,
+    }.get(report_type.lower(), 5)
+
+    critical_terms = (
+        "accident", "fire", "electrical", "shock", "sewage", "overflow",
+        "flood", "gas", "injury", "unsafe", "skid", "open manhole",
+    )
+    urgent_terms = (
+        "danger", "dangerous", "broken", "exposed", "leak", "blocked",
+        "no water", "no supply", "pitch dark", "spreading", "three days",
+    )
+
+    severity = max(submitted_severity, type_base)
+    factors = [f"{report_type} issues are typically marked at severity {type_base}/10"]
+    critical_hits = [term for term in critical_terms if term in text]
+    urgent_hits = [term for term in urgent_terms if term in text]
+    if critical_hits:
+        severity += 2
+        factors.append("critical wording indicates immediate safety risk")
+    elif urgent_hits:
+        severity += 1
+        factors.append("the description indicates urgent disruption or hazard")
+    if upvotes >= 100:
+        severity += 2
+        factors.append("more than 100 residents upvoted it")
+    elif upvotes >= 30:
+        severity += 1
+        factors.append("strong resident upvote support")
+    severity = min(10, max(1, severity))
+
+    if severity >= 8 or critical_hits:
+        urgency: Literal["high", "medium", "low"] = "high"
+    elif severity >= 5 or urgent_hits or upvotes >= 30:
+        urgency = "medium"
+    else:
+        urgency = "low"
+
+    return severity, urgency, "Factors: " + "; ".join(factors[:3]) + "."
+
+
 def initialize_database() -> None:
     with database_connection() as connection:
         connection.execute(
@@ -463,6 +583,33 @@ def initialize_database() -> None:
                 resolution_note TEXT,
                 resolution_image_url TEXT
             )
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS report_image_similarity (
+                image_url TEXT PRIMARY KEY,
+                report_id TEXT UNIQUE,
+                perceptual_hash TEXT NOT NULL,
+                image_embedding TEXT,
+                embedding_model TEXT,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        for column_name, column_definition in {
+            "image_embedding": "TEXT",
+            "embedding_model": "TEXT",
+        }.items():
+            if not connection.has_column("report_image_similarity", column_name):
+                connection.execute(
+                    "ALTER TABLE report_image_similarity "
+                    f"ADD COLUMN {column_name} {column_definition}"
+                )
+        connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS report_image_similarity_report_id_idx
+            ON report_image_similarity (report_id)
             """
         )
         report_columns = {
@@ -606,6 +753,22 @@ def initialize_database() -> None:
             for comment in seed["comments"]:
                 comment["timestamp"] = now.isoformat()
             report = Report.model_validate(seed)
+            recommended_severity, recommended_urgency, triage_reason = recommend_report_triage(
+                report.type,
+                report.title,
+                report.description,
+                report.severity,
+                report.upvotes,
+            )
+            report = report.model_copy(
+                update={
+                    "urgency": report.priority or recommended_urgency,
+                    "recommended_severity": recommended_severity,
+                    "recommended_urgency": recommended_urgency,
+                    "triage_reason": triage_reason,
+                    "triage_overridden": False,
+                }
+            )
             connection.execute(
                 """
                 INSERT INTO reports
@@ -1331,7 +1494,183 @@ def upload_media(
     if not is_valid_image(content):
         raise HTTPException(status_code=415, detail="Uploaded file does not match its image type")
 
-    return MediaUploadResponse(url=upload_image_to_supabase(content, media_type))
+    try:
+        image_hash = perceptual_hash(content)
+    except ValueError as error:
+        raise HTTPException(status_code=415, detail=str(error)) from error
+    try:
+        image_embedding = compute_image_embedding(content)
+        embedding_message = None
+    except ImageEmbeddingUnavailable:
+        image_embedding = None
+        embedding_message = (
+            "AI photo matching is unavailable for this upload; "
+            "perceptual-hash matching remains available."
+        )
+
+    media_url = upload_image_to_supabase(content, media_type)
+    with database_connection() as connection:
+        connection.execute(
+            """
+            INSERT INTO report_image_similarity
+                (
+                    image_url, perceptual_hash, image_embedding,
+                    embedding_model, created_at
+                )
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                media_url,
+                image_hash,
+                json.dumps(image_embedding, separators=(",", ":"))
+                if image_embedding is not None
+                else None,
+                IMAGE_EMBEDDING_MODEL if image_embedding is not None else None,
+                datetime.now(timezone.utc).isoformat(),
+            ),
+        )
+    return MediaUploadResponse(
+        url=media_url,
+        image_embedding_indexed=image_embedding is not None,
+        image_embedding_message=embedding_message,
+    )
+
+
+@app.post(
+    "/api/reports/image-duplicates",
+    response_model=ImageDuplicateCheckResponse,
+)
+def find_image_duplicate_candidates(
+    file: UploadFile = File(...),
+    issue_type: Annotated[
+        Literal["road", "garbage", "water", "streetlight", "drainage", "other"],
+        Form(alias="type"),
+    ] = ...,
+    latitude: float = Form(...),
+    longitude: float = Form(...),
+    authorization: Annotated[str | None, Header()] = None,
+) -> ImageDuplicateCheckResponse:
+    with database_connection() as connection:
+        if resolve_user(connection, authorization) is None:
+            raise HTTPException(status_code=401, detail="Authentication required")
+
+    if not math.isfinite(latitude) or not -90 <= latitude <= 90:
+        raise HTTPException(status_code=422, detail="Latitude must be between -90 and 90")
+    if not math.isfinite(longitude) or not -180 <= longitude <= 180:
+        raise HTTPException(status_code=422, detail="Longitude must be between -180 and 180")
+    if file.content_type not in MEDIA_TYPES:
+        raise HTTPException(status_code=415, detail="Only JPEG, PNG, and WebP images are allowed")
+
+    content = file.file.read(MAX_MEDIA_SIZE + 1)
+    if len(content) > MAX_MEDIA_SIZE:
+        raise HTTPException(status_code=413, detail="Image must be 10 MiB or smaller")
+    if not MEDIA_TYPES[file.content_type][1](content):
+        raise HTTPException(status_code=415, detail="Uploaded file does not match its image type")
+    try:
+        candidate_hash = perceptual_hash(content)
+    except ValueError as error:
+        raise HTTPException(status_code=415, detail=str(error)) from error
+    try:
+        blurry = is_blurry_image(content)
+    except ValueError as error:
+        raise HTTPException(status_code=415, detail=str(error)) from error
+    try:
+        candidate_embedding = compute_image_embedding(content)
+        ai_model_available = True
+    except ImageEmbeddingUnavailable:
+        candidate_embedding = None
+        ai_model_available = False
+    photo_relevance_available = False
+    is_relevant = None
+    if candidate_embedding is not None:
+        try:
+            is_relevant = is_image_relevant(candidate_embedding, issue_type)
+            photo_relevance_available = True
+        except ImageEmbeddingUnavailable:
+            pass
+
+    candidate_location = Coordinates(lat=latitude, lng=longitude)
+    matches: list[ImageDuplicateCandidate] = []
+    with database_connection() as connection:
+        rows = connection.execute(
+            """
+            SELECT
+                reports.payload,
+                report_image_similarity.perceptual_hash,
+                report_image_similarity.image_embedding,
+                report_image_similarity.embedding_model
+            FROM reports
+            JOIN report_image_similarity
+                ON report_image_similarity.report_id = reports.id
+            WHERE reports.type = ?
+                AND reports.status != 'resolved'
+            """,
+            (issue_type,),
+        ).fetchall()
+
+    for row in rows:
+        report = Report.model_validate_json(row["payload"])
+        distance = distance_meters(candidate_location, report.coordinates)
+        if distance > 300:
+            continue
+        hash_difference = hash_distance(candidate_hash, row["perceptual_hash"])
+        similarity_score = None
+        match_method = None
+        if (
+            candidate_embedding is not None
+            and row["image_embedding"] is not None
+            and row["embedding_model"] == IMAGE_EMBEDDING_MODEL
+        ):
+            stored_embedding = json.loads(row["image_embedding"])
+            embedding_similarity = cosine_similarity(
+                candidate_embedding,
+                stored_embedding,
+            )
+            if embedding_similarity >= MIN_IMAGE_EMBEDDING_SIMILARITY:
+                similarity_score = round(embedding_similarity * 100)
+                match_method = "ai_embedding"
+        if similarity_score is None and hash_difference <= MAX_HASH_DISTANCE:
+            similarity_score = visual_similarity_score(hash_difference)
+            match_method = "perceptual_hash"
+        if similarity_score is None:
+            continue
+        matches.append(
+            ImageDuplicateCandidate(
+                report_id=report.id,
+                title=report.title,
+                image_url=report.image_url,
+                ward=report.ward,
+                status=report.status,
+                distance_meters=distance,
+                similarity_score=similarity_score,
+                match_method=match_method,
+            )
+        )
+
+    return ImageDuplicateCheckResponse(
+        candidates=sorted(
+            matches,
+            key=lambda match: (-match.similarity_score, match.distance_meters),
+        )[:3],
+        ai_model_available=ai_model_available,
+        photo_warnings=[
+            warning
+            for warning, should_warn in (
+                ("blurry", blurry),
+                ("possibly_irrelevant", is_relevant is False),
+            )
+            if should_warn
+        ],
+        photo_relevance_available=photo_relevance_available,
+        ai_model_notice=(
+            None
+            if ai_model_available
+            else (
+                "AI photo matching is unavailable; showing only "
+                "perceptual-hash matches."
+            )
+        ),
+    )
 
 
 @app.get("/api/media/{filename}")
@@ -1386,9 +1725,33 @@ def create_report(
         if user is None:
             raise HTTPException(status_code=401, detail="Authentication required")
 
+        recommended_severity, recommended_urgency, triage_reason = recommend_report_triage(
+            report_data.type,
+            report_data.title,
+            report_data.description,
+            report_data.severity,
+        )
         report = Report(
-            **report_data.model_dump(exclude={"status"}),
+            **report_data.model_dump(
+                exclude={
+                    "status",
+                    "severity",
+                    "priority",
+                    "urgency",
+                    "recommended_severity",
+                    "recommended_urgency",
+                    "triage_reason",
+                    "triage_overridden",
+                }
+            ),
             status="pending",
+            severity=report_data.severity,
+            priority=recommended_urgency,
+            urgency=recommended_urgency,
+            recommended_severity=recommended_severity,
+            recommended_urgency=recommended_urgency,
+            triage_reason=triage_reason,
+            triage_overridden=False,
             id=str(uuid4()),
             timestamp=datetime.now(timezone.utc),
             user_id=user.id,
@@ -1416,6 +1779,14 @@ def create_report(
                 report.upvotes,
             ),
         )
+        connection.execute(
+            """
+            UPDATE report_image_similarity
+            SET report_id = ?
+            WHERE image_url = ? AND report_id IS NULL
+            """,
+            (report.id, report.image_url),
+        )
     return report
 
 
@@ -1431,14 +1802,23 @@ def update_owned_report(
             raise HTTPException(status_code=401, detail="Authentication required")
 
         report = get_editable_report_or_404(connection, report_id, user)
-        priority = (
-            "high" if update.severity >= 7
-            else "medium" if update.severity >= 4
-            else "low"
+        recommended_severity, recommended_urgency, triage_reason = recommend_report_triage(
+            update.type,
+            update.title,
+            update.description,
+            update.severity,
+            report.upvotes,
         )
+        effective_severity = report.severity if report.triage_overridden else update.severity
+        effective_urgency = report.priority if report.triage_overridden else recommended_urgency
         updated_fields = update.model_dump()
         updated_fields["coordinates"] = update.coordinates
-        updated_fields["priority"] = priority
+        updated_fields["severity"] = effective_severity
+        updated_fields["priority"] = effective_urgency
+        updated_fields["urgency"] = effective_urgency
+        updated_fields["recommended_severity"] = recommended_severity
+        updated_fields["recommended_urgency"] = recommended_urgency
+        updated_fields["triage_reason"] = triage_reason
         updated = report.model_copy(
             update=updated_fields
         )
@@ -1484,6 +1864,10 @@ def delete_owned_report(
             connection.execute(
                 f"DELETE FROM {table} WHERE report_id = ?", (report_id,)
             )
+        connection.execute(
+            "DELETE FROM report_image_similarity WHERE report_id = ?",
+            (report_id,),
+        )
         connection.execute(
             "DELETE FROM reports WHERE id = ? AND user_id = ?",
             (report_id, user.id),
@@ -1764,6 +2148,36 @@ def update_admin_report_status(
             old_status=report.status,
             new_status=updated.status,
             note=update.note,
+        )
+    return updated
+
+
+@app.patch("/api/admin/reports/{report_id}/triage", response_model=Report)
+def update_admin_report_triage(
+    report_id: Annotated[str, PathParam(min_length=1)],
+    update: ReportTriageUpdate,
+    user: Annotated[UserIdentity, Depends(require_role("staff", "admin"))],
+) -> Report:
+    with database_connection() as connection:
+        report = get_report_or_404(connection, report_id, lock=True)
+        require_report_department(report, user)
+        updated = report.model_copy(
+            update={
+                "severity": update.severity,
+                "priority": update.urgency,
+                "urgency": update.urgency,
+                "triage_overridden": True,
+            }
+        )
+        save_admin_report(connection, updated)
+        add_report_event(
+            connection,
+            report=updated,
+            actor=user,
+            action="triage_updated",
+            old_status=report.status,
+            new_status=updated.status,
+            note=f"Severity set to {update.severity}/10 and urgency set to {update.urgency}.",
         )
     return updated
 

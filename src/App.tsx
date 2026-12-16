@@ -16,7 +16,15 @@ import { EmailConfirmedScreen } from './components/EmailConfirmedScreen';
 import { seedReports } from './data/seedReports';
 import { BRAND } from './brand';
 import { CITY, CITY_CENTER, distanceKm } from './utils/geo';
-import { translations, Language } from './components/translations';
+import {
+  translations,
+  Language,
+  HTML_LANG_BY_LANGUAGE,
+  formatTemplate,
+  getStoredLanguage,
+  isLanguage,
+  saveStoredLanguage,
+} from './components/translations';
 import { AuthScreen } from './components/AuthScreen';
 import {
   addReportComment,
@@ -58,6 +66,11 @@ export interface Report {
   hasUserUpvoted?: boolean;
   isTamperDetected?: boolean;
   priority?: 'high' | 'medium' | 'low';
+  urgency?: 'high' | 'medium' | 'low';
+  recommendedSeverity?: number;
+  recommendedUrgency?: 'high' | 'medium' | 'low';
+  triageReason?: string;
+  triageOverridden?: boolean;
   assignedTo?: string | null;
   resolvedAt?: string | null;
   resolutionNote?: string | null;
@@ -101,7 +114,10 @@ export default function App() {
   const [isLoading, setIsLoading] = useState(true);
   const [isPostLocationLoading, setIsPostLocationLoading] = useState(false);
   const [currentScreen, setCurrentScreen] = useState<Screen>('onboarding');
-  const [user, setUser] = useState<User>(DEFAULT_USER);
+  const [user, setUser] = useState<User>(() => ({
+    ...DEFAULT_USER,
+    language: getStoredLanguage(),
+  }));
   const [reports, setReports] = useState<Report[]>(seedReports);
   const [selectedReport, setSelectedReport] = useState<Report | null>(null);
   const [hasCompletedOnboarding, setHasCompletedOnboarding] = useState(false);
@@ -165,6 +181,7 @@ export default function App() {
           setAuthUser(currentUser);
         }
         if (currentUser) {
+          const initialLanguage = getStoredLanguage();
           try {
             const preferences =
               (await getUserPreferences()) ??
@@ -172,26 +189,32 @@ export default function App() {
                 district: DEFAULT_USER.district,
                 area: DEFAULT_USER.area,
                 coordinates: DEFAULT_USER.coordinates,
-                language: DEFAULT_USER.language,
+                language: initialLanguage,
                 isOnline: DEFAULT_USER.isOnline,
               }));
             if (isActive) {
-              setUser(prev => ({ ...prev, ...preferences }));
+              const nextLanguage = isLanguage(preferences.language)
+                ? preferences.language
+                : initialLanguage;
+              saveStoredLanguage(nextLanguage);
+              setUser(prev => ({ ...prev, ...preferences, language: nextLanguage }));
               setHasCompletedOnboarding(true);
               setCurrentScreen('home');
             }
           } catch (error) {
             if (isActive) {
-              toast.error('Could not load your saved preferences.', {
-                description: error instanceof Error ? error.message : 'Please try again.',
+              const errT = translations[getStoredLanguage()];
+              toast.error(errT.couldNotLoadPrefs, {
+                description: error instanceof Error ? error.message : errT.pleaseTryAgain,
               });
             }
           }
         }
       } catch (error) {
         if (isActive) {
-          toast.error('Could not restore your sign-in.', {
-            description: error instanceof Error ? error.message : 'Please sign in again.',
+          const errT = translations[getStoredLanguage()];
+          toast.error(errT.couldNotRestoreSignIn, {
+            description: error instanceof Error ? error.message : errT.pleaseSignInAgain,
           });
         }
       }
@@ -203,8 +226,9 @@ export default function App() {
         }
       } catch (error) {
         if (isActive) {
-          toast.error('Could not load reports from the backend. Showing demo reports.', {
-            description: error instanceof Error ? error.message : 'Please check that FastAPI is running.',
+          const errT = translations[getStoredLanguage()];
+          toast.error(errT.couldNotLoadReports, {
+            description: error instanceof Error ? error.message : errT.checkBackendRunning,
           });
         }
       } finally {
@@ -230,6 +254,7 @@ export default function App() {
   };
 
   const handleCompleteOnboarding = (selectedArea: string, coords: { lat: number; lng: number }, language: Language) => {
+    saveStoredLanguage(language);
     const preferences: UserPreferences = {
       district: CITY,
       area: selectedArea,
@@ -243,8 +268,9 @@ export default function App() {
     }));
     if (authUser) {
       void saveUserPreferences(preferences).catch(error => {
-        toast.error('Could not save your location and language preferences.', {
-          description: error instanceof Error ? error.message : 'Please try again.',
+        const errT = translations[language];
+        toast.error(errT.couldNotSavePrefs, {
+          description: error instanceof Error ? error.message : errT.pleaseTryAgain,
         });
       });
     }
@@ -267,7 +293,7 @@ export default function App() {
 
   const handleAddReport = async (newReport: Omit<Report, 'id' | 'timestamp' | 'upvotes' | 'comments' | 'distance' | 'hasUserUpvoted'>): Promise<boolean> => {
     if (!user.isOnline) {
-      toast.error('You are offline. Connect to submit your report.');
+      toast.error(t.offlineCannotSubmit);
       return false;
     }
 
@@ -275,17 +301,17 @@ export default function App() {
       const report = await createReport(newReport);
       setReports(prev => [report, ...prev]);
       toast.success(
-        `🎉 ${translations[user.language].reportSubmitted} #${report.id.slice(-4)}`,
+        `🎉 ${t.reportSubmitted} #${report.id.slice(-4)}`,
         {
-          description: `Suggested agency: ${getDepartmentName(report.type)}. Staff will confirm assignment.`,
+          description: formatTemplate(t.suggestedAgencyDesc, { agency: getDepartmentName(report.type) }),
           duration: 4000,
         }
       );
       setCurrentScreen('home');
       return true;
     } catch (error) {
-      toast.error('Could not submit report.', {
-        description: error instanceof Error ? error.message : 'Please try again.',
+      toast.error(t.couldNotSubmitReport, {
+        description: error instanceof Error ? error.message : t.pleaseTryAgain,
       });
       return false;
     }
@@ -308,21 +334,21 @@ export default function App() {
 
   const getDepartmentName = (issueType: string) => {
     const departments: Record<string, string> = {
-      'road': `${BRAND.authorityShort} Roads & Infrastructure`,
-      'garbage': 'BSWML (Solid Waste)',
-      'streetlight': 'BESCOM',
-      'water': 'BWSSB',
-      'drainage': `${BRAND.authorityShort} Storm Water Drains`
+      'road': t.deptRoadsDesc,
+      'garbage': `BSWML (${t.deptGarbageDesc})`,
+      'streetlight': `BESCOM (${t.deptStreetlightDesc})`,
+      'water': `BWSSB (${t.deptWaterDesc})`,
+      'drainage': t.deptDrainageDesc,
     };
-    return departments[issueType.toLowerCase()] || BRAND.authority;
+    return departments[issueType.toLowerCase()] || t.authorityName;
   };
 
   const handleUpvote = async (reportId: string) => {
     try {
       replaceReport(await toggleReportUpvote(reportId));
     } catch (error) {
-      toast.error('Could not update upvote.', {
-        description: error instanceof Error ? error.message : 'Please try again.',
+      toast.error(t.couldNotUpvote, {
+        description: error instanceof Error ? error.message : t.pleaseTryAgain,
       });
     }
   };
@@ -331,13 +357,14 @@ export default function App() {
     try {
       replaceReport(await addReportComment(reportId, commentText));
     } catch (error) {
-      toast.error('Could not add comment.', {
-        description: error instanceof Error ? error.message : 'Please try again.',
+      toast.error(t.couldNotComment, {
+        description: error instanceof Error ? error.message : t.pleaseTryAgain,
       });
     }
   };
 
   const handleLanguageChange = (language: Language) => {
+    saveStoredLanguage(language);
     setUser(prev => ({ ...prev, language }));
     if (authUser) {
       void saveUserPreferences({
@@ -347,12 +374,17 @@ export default function App() {
         language,
         isOnline: user.isOnline,
       }).catch(error => {
-        toast.error('Could not save your language preference.', {
-          description: error instanceof Error ? error.message : 'Please try again.',
+        const errT = translations[language];
+        toast.error(errT.couldNotSaveLang, {
+          description: error instanceof Error ? error.message : errT.pleaseTryAgain,
         });
       });
     }
   };
+
+  useEffect(() => {
+    document.documentElement.lang = HTML_LANG_BY_LANGUAGE[user.language];
+  }, [user.language]);
 
   const handleAuthenticated = (identity: AuthUser) => {
     setAuthUser(identity);
@@ -362,7 +394,11 @@ export default function App() {
       try {
         const savedPreferences = await getUserPreferences();
         if (savedPreferences) {
-          setUser(prev => ({ ...prev, ...savedPreferences }));
+          const nextLanguage = isLanguage(savedPreferences.language)
+            ? savedPreferences.language
+            : user.language;
+          saveStoredLanguage(nextLanguage);
+          setUser(prev => ({ ...prev, ...savedPreferences, language: nextLanguage }));
         } else {
           await saveUserPreferences({
             district: user.district,
@@ -373,16 +409,16 @@ export default function App() {
           });
         }
       } catch (error) {
-        toast.error('Could not load your saved preferences.', {
-          description: error instanceof Error ? error.message : 'Please try again.',
+        toast.error(t.couldNotLoadPrefs, {
+          description: error instanceof Error ? error.message : t.pleaseTryAgain,
         });
       }
     })();
     listReports()
       .then(setReports)
       .catch(error => {
-        toast.error('Could not refresh reports for your account.', {
-          description: error instanceof Error ? error.message : 'Please try again.',
+        toast.error(t.couldNotRefreshReports, {
+          description: error instanceof Error ? error.message : t.pleaseTryAgain,
         });
       });
   };
@@ -398,8 +434,8 @@ export default function App() {
         language: user.language,
         isOnline,
       }).catch(error => {
-        toast.error('Could not save your online mode preference.', {
-          description: error instanceof Error ? error.message : 'Please try again.',
+        toast.error(t.couldNotSaveOnline, {
+          description: error instanceof Error ? error.message : t.pleaseTryAgain,
         });
       });
     }
@@ -414,8 +450,8 @@ export default function App() {
     try {
       await logoutUser();
     } catch (error) {
-      toast.error('Could not end the server session.', {
-        description: error instanceof Error ? error.message : 'Your local sign-in has been cleared.',
+      toast.error(t.couldNotEndSession, {
+        description: error instanceof Error ? error.message : t.localSignInCleared,
       });
     } finally {
       setAuthUser(null);
@@ -430,7 +466,7 @@ export default function App() {
   if (emailConfirmationComplete) {
     return (
       <>
-        <EmailConfirmedScreen />
+        <EmailConfirmedScreen language={user.language} />
         <Toaster />
       </>
     );
@@ -440,7 +476,7 @@ export default function App() {
   if (isLoading || !authReady) {
     return (
       <>
-        <LoadingScreen />
+        <LoadingScreen language={user.language} />
       </>
     );
   }
@@ -452,6 +488,7 @@ export default function App() {
           token={verificationToken}
           onVerified={handleEmailVerified}
           onCancel={clearVerificationLink}
+          language={user.language}
         />
         <Toaster />
       </>
@@ -462,7 +499,7 @@ export default function App() {
   if (isPostLocationLoading) {
     return (
       <>
-        <PostLocationLoadingScreen detectedLocation={user.district} />
+        <PostLocationLoadingScreen detectedLocation={user.district} language={user.language} />
       </>
     );
   }
@@ -485,7 +522,11 @@ export default function App() {
   if (!authUser) {
     return (
       <>
-        <AuthScreen onAuthenticated={handleAuthenticated} />
+      <AuthScreen
+          onAuthenticated={handleAuthenticated}
+          language={user.language}
+          onLanguageChange={handleLanguageChange}
+        />
         <Toaster />
       </>
     );
@@ -498,7 +539,14 @@ export default function App() {
           path="/admin/*"
           element={
             authUser.role === 'staff' || authUser.role === 'admin'
-              ? <AdminDashboard authUser={authUser} onSignOut={handleSignOut} />
+              ? (
+                <AdminDashboard
+                  authUser={authUser}
+                  onSignOut={handleSignOut}
+                  language={user.language}
+                  onLanguageChange={handleLanguageChange}
+                />
+              )
               : <Navigate to="/" replace />
           }
         />

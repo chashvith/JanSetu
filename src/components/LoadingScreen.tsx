@@ -1,8 +1,14 @@
 import React from 'react';
 import { motion } from 'motion/react';
 import { BRAND } from '../brand';
+import { Language, translations } from './translations';
 
-export function LoadingScreen() {
+interface LoadingScreenProps {
+  language?: Language;
+}
+
+export function LoadingScreen({ language = 'english' }: LoadingScreenProps) {
+  const t = translations[language];
   return (
     <div className="relative min-h-screen overflow-hidden brand-gradient flex flex-col items-center justify-center p-8 text-white">
       <div className="pointer-events-none absolute -top-24 -right-16 h-72 w-72 rounded-full bg-[#ff6a3d]/30 blur-3xl" />
@@ -19,12 +25,12 @@ export function LoadingScreen() {
         {BRAND.name}
       </motion.h1>
       <motion.p className="mt-2 text-white/80" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.6 }}>
-        {BRAND.tagline}
+        {t.authTagline}
       </motion.p>
       <motion.div className="mt-10 h-1 w-32 overflow-hidden rounded-full bg-white/20" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.8 }}>
         <motion.div className="h-full rounded-full bg-white" initial={{ width: '0%' }} animate={{ width: '100%' }} transition={{ delay: 0.9, duration: 1.8, ease: 'easeInOut' }} />
       </motion.div>
-      <p className="absolute bottom-8 text-xs text-white/60">Made for {BRAND.city} 💜</p>
+      <p className="absolute bottom-8 text-xs text-white/60">{t.madeForCity}</p>
     </div>
   );
 }

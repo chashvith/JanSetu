@@ -2,13 +2,15 @@ import React, { useState, useEffect } from 'react';
 import { Mic, MicOff, Play, Pause, Trash2 } from 'lucide-react';
 import { Button } from './ui/button';
 import { motion } from 'motion/react';
+import { Language, translations } from './translations';
 
 interface VoiceRecorderProps {
   onRecordingComplete: (hasRecording: boolean) => void;
-  language: string;
+  language: Language;
 }
 
 export function VoiceRecorder({ onRecordingComplete, language }: VoiceRecorderProps) {
+  const t = translations[language];
   const [isRecording, setIsRecording] = useState(false);
   const [hasRecording, setHasRecording] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -73,7 +75,7 @@ export function VoiceRecorder({ onRecordingComplete, language }: VoiceRecorderPr
           <div className="flex items-center gap-2">
             <Mic className="w-4 h-4 text-primary" />
             <span className="text-sm font-medium text-primary">
-              Voice Note Recorded
+              {t.voiceNoteRecorded}
             </span>
           </div>
           <span className="text-xs text-primary">
@@ -105,12 +107,12 @@ export function VoiceRecorder({ onRecordingComplete, language }: VoiceRecorderPr
             {isPlaying ? (
               <>
                 <Pause className="w-4 h-4 mr-1" />
-                Pause
+                {t.pause}
               </>
             ) : (
               <>
                 <Play className="w-4 h-4 mr-1" />
-                Play
+                {t.play}
               </>
             )}
           </Button>
@@ -140,7 +142,7 @@ export function VoiceRecorder({ onRecordingComplete, language }: VoiceRecorderPr
               <Mic className="w-4 h-4 text-red-600" />
             </motion.div>
             <span className="text-sm font-medium text-red-800">
-              Recording...
+              {t.recording}
             </span>
           </div>
           <span className="text-xs text-red-600 font-mono">
@@ -168,7 +170,7 @@ export function VoiceRecorder({ onRecordingComplete, language }: VoiceRecorderPr
           className="w-full"
         >
           <MicOff className="w-4 h-4 mr-2" />
-          Stop Recording
+          {t.stopRecording}
         </Button>
       </div>
     );
@@ -181,7 +183,7 @@ export function VoiceRecorder({ onRecordingComplete, language }: VoiceRecorderPr
       className="w-full"
     >
       <Mic className="w-4 h-4 mr-2" />
-      Record Voice Note
+      {t.recordVoiceNote}
     </Button>
   );
 }

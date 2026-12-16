@@ -5,47 +5,54 @@ import { Card } from './ui/card';
 import { motion } from 'motion/react';
 import { Report, User } from '../App';
 import { generateInsights } from '../utils/aiClassification';
+import {
+  translations,
+  TranslationStrings,
+  translateIssueType,
+  translatePriority,
+} from './translations';
 
 interface AnalyticsScreenProps {
   reports: Report[];
   user: User;
 }
 
-function formatResolutionTime(hours: number | null): string {
-  if (hours === null) return 'Not available';
-  if (hours < 24) return `${hours.toFixed(1)} hours`;
+function formatResolutionTime(hours: number | null, t: TranslationStrings): string {
+  if (hours === null) return t.notAvailable;
+  if (hours < 24) return `${hours.toFixed(1)} ${t.hours}`;
   const days = Math.floor(hours / 24);
   const remainingHours = Math.round(hours % 24);
-  return remainingHours ? `${days}d ${remainingHours}h` : `${days} days`;
+  return remainingHours ? `${days} ${t.days} ${remainingHours} ${t.hours}` : `${days} ${t.days}`;
 }
 
 export function AnalyticsScreen({ reports, user }: AnalyticsScreenProps) {
+  const t = translations[user.language];
   const insights = generateInsights(reports);
   const statsCards = [
     {
-      title: 'Reports in this view',
+      title: t.reportsInView,
       value: insights.totalReports,
       icon: BarChart3,
       color: 'bg-blue-50 text-blue-700',
       iconColor: 'text-blue-600',
     },
     {
-      title: 'Resolved reports',
+      title: t.resolvedReports,
       value: insights.resolvedCount,
       icon: CheckCircle,
       color: 'bg-green-50 text-green-700',
       iconColor: 'text-green-600',
     },
     {
-      title: 'Resolution rate',
-      value: insights.resolvedPercentage === null ? 'Not available' : `${insights.resolvedPercentage}%`,
+      title: t.resolutionRate,
+      value: insights.resolvedPercentage === null ? t.notAvailable : `${insights.resolvedPercentage}%`,
       icon: CheckCircle,
       color: 'bg-purple-50 text-purple-700',
       iconColor: 'text-purple-600',
     },
     {
-      title: 'Avg. resolution time',
-      value: formatResolutionTime(insights.averageResolutionHours),
+      title: t.averageResolutionTime,
+      value: formatResolutionTime(insights.averageResolutionHours, t),
       icon: Clock,
       color: 'bg-orange-50 text-orange-700',
       iconColor: 'text-orange-600',
@@ -66,8 +73,8 @@ export function AnalyticsScreen({ reports, user }: AnalyticsScreenProps) {
     <div className="min-h-screen bg-background">
       <div className="sticky top-0 z-40 border-b bg-white">
         <div className="p-4">
-          <h1 className="mb-1 text-xl font-extrabold text-primary">City Insights</h1>
-          <p className="text-sm text-muted-foreground">{user.area}, {user.district}</p>
+          <h1 className="mb-1 text-xl font-extrabold text-primary">{t.analyticsTitle}</h1>
+          <p className="text-sm text-muted-foreground">{user.area}, {user.district === 'Bengaluru' ? t.cityName : user.district}</p>
         </div>
       </div>
 
@@ -96,7 +103,7 @@ export function AnalyticsScreen({ reports, user }: AnalyticsScreenProps) {
         <Card className="p-4">
           <h3 className="mb-4 flex items-center gap-2 font-medium">
             <BarChart3 className="h-4 w-4" />
-            Top issue types
+            {t.topIssueTypes}
           </h3>
           {insights.topIssueTypes.length ? (
             <div className="space-y-3">
@@ -107,8 +114,8 @@ export function AnalyticsScreen({ reports, user }: AnalyticsScreenProps) {
                       {index + 1}
                     </div>
                     <div>
-                      <p className="text-sm font-medium capitalize">{issue.type}</p>
-                      <p className="text-xs text-muted-foreground">{issue.count} reports</p>
+                      <p className="text-sm font-medium capitalize">{translateIssueType(issue.type, t)}</p>
+                      <p className="text-xs text-muted-foreground">{issue.count} {t.reportsCount}</p>
                     </div>
                   </div>
                   <Badge variant="secondary" className="text-xs">
@@ -118,24 +125,24 @@ export function AnalyticsScreen({ reports, user }: AnalyticsScreenProps) {
               ))}
             </div>
           ) : (
-            <p className="text-sm text-muted-foreground">No reports are available for this view yet.</p>
+            <p className="text-sm text-muted-foreground">{t.noReportsForView}</p>
           )}
         </Card>
 
         <Card className="p-4">
           <h3 className="mb-2 flex items-center gap-2 font-medium">
             <MapPin className="h-4 w-4" />
-            Hotspot analysis
+            {t.hotspotAnalysis}
           </h3>
           <p className="text-sm text-muted-foreground">
-            Not available yet. Hotspots will be added when report locations and records are reliable enough to support area-level comparisons.
+            {t.hotspotsUnavailable}
           </p>
         </Card>
 
         <Card className="p-4">
           <h3 className="mb-4 flex items-center gap-2 font-medium">
             <Clock className="h-4 w-4" />
-            Recent activity
+            {t.recentActivity}
           </h3>
           {recentActivity.length ? (
             <div className="space-y-3">
@@ -154,12 +161,14 @@ export function AnalyticsScreen({ reports, user }: AnalyticsScreenProps) {
                         activity.priority === 'medium' ? 'bg-yellow-100 text-yellow-800' :
                         'bg-green-100 text-green-800'
                       }`}>
-                        {activity.priority ?? 'unassigned'}
+                        {translatePriority(activity.priority, t)}
                       </Badge>
                       <span className="text-xs text-muted-foreground">
                         {activity.minutesAgo < 60
-                          ? `${activity.minutesAgo}m ago`
-                          : `${Math.floor(activity.minutesAgo / 60)}h ago`}
+                          ? `${activity.minutesAgo} ${t.minutesAgo}`
+                          : activity.minutesAgo < 24 * 60
+                            ? `${Math.floor(activity.minutesAgo / 60)} ${t.hoursAgo}`
+                            : `${Math.floor(activity.minutesAgo / (24 * 60))} ${t.daysAgo}`}
                       </span>
                     </div>
                   </div>
@@ -167,14 +176,12 @@ export function AnalyticsScreen({ reports, user }: AnalyticsScreenProps) {
               ))}
             </div>
           ) : (
-            <p className="text-sm text-muted-foreground">No recent reports are available.</p>
+            <p className="text-sm text-muted-foreground">{t.noRecentReports}</p>
           )}
         </Card>
 
         <p className="px-1 text-xs text-muted-foreground">
-          Counts reflect reports currently loaded and may include sample data in demo mode.
-          Resolution time uses only resolved reports with recorded timestamps ({insights.timedResolutionCount} measured).
-          Classification accuracy and resident satisfaction are not currently measured.
+          {t.analyticsDisclaimer} ({insights.timedResolutionCount} {t.reportsCount} {t.measured}).
         </p>
       </div>
     </div>

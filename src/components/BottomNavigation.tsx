@@ -15,7 +15,7 @@ export function BottomNavigation({ currentScreen, onScreenChange, language }: Bo
 
   const items = [
     { id: 'home' as Screen, icon: Home, label: t.home },
-    { id: 'analytics' as Screen, icon: BarChart3, label: 'Insights' },
+    { id: 'analytics' as Screen, icon: BarChart3, label: t.insights },
     { id: 'report' as Screen, icon: Plus, label: t.report, isCenter: true },
     { id: 'map' as Screen, icon: Map, label: t.map },
     { id: 'profile' as Screen, icon: User, label: t.profile },

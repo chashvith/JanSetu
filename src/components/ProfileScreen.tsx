@@ -12,7 +12,13 @@ import { toast } from 'sonner';
 import { Report, User as UserType } from '../App';
 import { BRAND } from '../brand';
 import { AuthUser } from '../utils/api';
-import { translations, languageOptions, Language } from './translations';
+import {
+  translations,
+  languageOptions,
+  Language,
+  formatTemplate,
+  translateStatus,
+} from './translations';
 import { TechShowcase } from './TechShowcase';
 import { ImageWithFallback } from './figma/ImageWithFallback';
 import { MyReportEditor } from './MyReportEditor';
@@ -149,15 +155,7 @@ export function ProfileScreen({
     }
   };
 
-  const getStatusText = (status: Report['status']) => {
-    switch (status) {
-      case 'pending': return t.statusPending;
-      case 'acknowledged': return 'Acknowledged';
-      case 'in_progress': return t.statusInProgress;
-      case 'resolved': return t.statusResolved;
-      default: return status;
-    }
-  };
+  const getStatusText = (status: Report['status']) => translateStatus(status, t);
 
   const formatTimeAgo = (timestamp: Date) => {
     const now = new Date();
@@ -177,8 +175,8 @@ export function ProfileScreen({
 
   const handleDownloadCertificate = (report: Report) => {
     void downloadResolutionAcknowledgment(report).catch((error: unknown) => {
-      toast.error('Could not generate the acknowledgment PDF.', {
-        description: error instanceof Error ? error.message : 'Please try again.',
+      toast.error(t.pdfError, {
+        description: error instanceof Error ? error.message : t.pleaseTryAgain,
       });
     });
   };
@@ -191,22 +189,22 @@ export function ProfileScreen({
   const handleCopyReportId = async (reportId: string) => {
     try {
       await navigator.clipboard.writeText(reportId);
-      toast.success('Report ID copied.');
+      toast.success(t.reportIdCopied);
     } catch (error) {
-      toast.error('Could not copy the report ID.', {
-        description: error instanceof Error ? error.message : 'Please try again.',
+      toast.error(t.reportIdCopyError, {
+        description: error instanceof Error ? error.message : t.pleaseTryAgain,
       });
     }
   };
 
   const handleDeleteReport = async (report: Report) => {
-    if (!window.confirm(`Delete report ${report.id}? This cannot be undone.`)) return;
+    if (!window.confirm(formatTemplate(t.confirmDeleteReport, { id: report.id }))) return;
     try {
       await onDeleteReport(report.id);
-      toast.success('Report deleted.');
+      toast.success(t.reportDeleted);
     } catch (error) {
-      toast.error('Could not delete report.', {
-        description: error instanceof Error ? error.message : 'Please try again.',
+      toast.error(t.reportDeleteError, {
+        description: error instanceof Error ? error.message : t.pleaseTryAgain,
       });
     }
   };
@@ -232,34 +230,34 @@ export function ProfileScreen({
             <div>
               <h2 className="font-medium">{authUser.displayName}</h2>
               <p className="text-xs text-muted-foreground">{authUser.email}</p>
-              <p className="text-sm text-muted-foreground">📍 {user.area}, {user.district}</p>
+              <p className="text-sm text-muted-foreground">📍 {user.area}, {user.district === 'Bengaluru' ? t.cityName : user.district}</p>
             </div>
           </div>
           
           <div className="grid grid-cols-3 gap-4 text-center">
             <div>
               <p className="text-lg font-medium">{userReports.length}</p>
-              <p className="text-xs text-muted-foreground">Reports</p>
+              <p className="text-xs text-muted-foreground">{t.reportsCount}</p>
             </div>
             <div>
               <p className="text-lg font-medium">{userReports.reduce((sum, report) => sum + report.upvotes, 0)}</p>
-              <p className="text-xs text-muted-foreground">Upvotes</p>
+              <p className="text-xs text-muted-foreground">{t.upvotes}</p>
             </div>
             <div>
               <p className="text-lg font-medium">{userReports.filter(r => r.status === 'resolved').length}</p>
-              <p className="text-xs text-muted-foreground">Resolved</p>
+              <p className="text-xs text-muted-foreground">{t.resolvedCount}</p>
             </div>
           </div>
           <Button variant="outline" size="sm" className="mt-4 w-full" onClick={onSignOut}>
             <LogOut className="h-4 w-4" />
-            Sign out
+            {t.signOut}
           </Button>
           {(authUser.role === 'staff' || authUser.role === 'admin') && (
             <Link
               to="/admin"
               className="mt-2 flex w-full items-center justify-center rounded-md border border-primary/20 px-3 py-2 text-sm font-semibold text-primary hover:bg-primary/5"
             >
-              Open staff dashboard
+              {t.openStaffDashboard}
             </Link>
           )}
         </div>
@@ -267,9 +265,9 @@ export function ProfileScreen({
         {/* Tabs */}
         <Tabs defaultValue="settings" className="w-full">
           <TabsList className="grid w-full grid-cols-3">
-            <TabsTrigger value="settings">Settings</TabsTrigger>
-            <TabsTrigger value="reports">My Reports</TabsTrigger>
-            <TabsTrigger value="tech">Tech Features</TabsTrigger>
+            <TabsTrigger value="settings">{t.settings}</TabsTrigger>
+            <TabsTrigger value="reports">{t.myReports}</TabsTrigger>
+            <TabsTrigger value="tech">{t.techFeatures}</TabsTrigger>
           </TabsList>
           
           <TabsContent value="settings" className="space-y-4 mt-4">
@@ -312,7 +310,7 @@ export function ProfileScreen({
                       <WifiOff className="w-4 h-4 text-red-500" />
                     )}
                     <span className="text-sm">
-                      {user.isOnline ? t.onlineMode : t.offlineMode} (Select Automatically)
+                      {user.isOnline ? t.onlineMode : t.offlineMode} ({t.selectAutomatically})
                     </span>
                   </div>
                   <Switch 
@@ -358,11 +356,11 @@ export function ProfileScreen({
                           {report.ward} • {formatTimeAgo(report.timestamp)}
                         </p>
                         <div className="mb-2 flex items-center gap-1 text-xs text-muted-foreground">
-                          <span>Report ID:</span>
+                          <span>{t.reportIdLabel}</span>
                           <code className="break-all font-mono">{report.id}</code>
                           <button
                             type="button"
-                            aria-label="Copy report ID"
+                            aria-label={t.copyReportIdAria}
                             className="rounded p-1 hover:bg-gray-200"
                             onClick={() => void handleCopyReportId(report.id)}
                           >
@@ -373,10 +371,10 @@ export function ProfileScreen({
                         {report.status === 'resolved' && (report.resolutionNote || report.resolutionImageUrl) && (
                           <div className="mb-2 flex items-center gap-2 rounded-lg bg-emerald-50 p-2">
                             {report.resolutionImageUrl && (
-                              <img src={report.resolutionImageUrl} alt="Completed repair" className="h-12 w-12 rounded-md object-cover" />
+                              <img src={report.resolutionImageUrl} alt={t.completedRepair} className="h-12 w-12 rounded-md object-cover" />
                             )}
                             <div>
-                              <p className="text-xs font-semibold text-emerald-800">Resolved</p>
+                              <p className="text-xs font-semibold text-emerald-800">{t.resolvedCount}</p>
                               {report.resolutionNote && <p className="line-clamp-2 text-xs text-emerald-900">{report.resolutionNote}</p>}
                             </div>
                           </div>
@@ -399,7 +397,7 @@ export function ProfileScreen({
                                 onClick={() => handleDownloadCertificate(report)}
                               >
                                 <Download className="w-3 h-3" />
-                                Download Acknowledgment
+                                {t.downloadAcknowledgment}
                               </Button>
                               
                               {/* Report Again Button */}
@@ -410,12 +408,12 @@ export function ProfileScreen({
                                 onClick={() => handleReportAgain(report)}
                               >
                                 <RotateCcw className="w-3 h-3" />
-                                Report Again
+                                {t.reportAgain}
                               </Button>
                               
                               {/* Rating Section */}
                               <div className="flex items-center gap-1 ml-auto">
-                                <span className="text-xs text-muted-foreground">Rate:</span>
+                                <span className="text-xs text-muted-foreground">{t.rate}</span>
                                 <div className="flex">
                                   {[1, 2, 3, 4, 5].map((star) => (
                                     <Star
@@ -431,7 +429,7 @@ export function ProfileScreen({
                           {report.status === 'acknowledged' && (
                             <div className="flex items-center gap-2 text-xs text-blue-600">
                               <Clock className="w-3 h-3" />
-                              <span>Issue acknowledged by government</span>
+                              <span>{t.acknowledgedByGov}</span>
                             </div>
                           )}
                           
@@ -442,7 +440,7 @@ export function ProfileScreen({
                               className="text-xs h-auto py-1 px-2"
                               onClick={() => handleReportAgain(report)}
                             >
-                              Report Again
+                              {t.reportAgain}
                             </Button>
                           )}
                         </div>
@@ -458,7 +456,7 @@ export function ProfileScreen({
                                 onClick={() => setEditingReportId(report.id)}
                               >
                                 <Pencil className="mr-1 h-3 w-3" />
-                                Edit
+                                {t.editButton}
                               </Button>
                               <Button
                                 type="button"
@@ -468,15 +466,15 @@ export function ProfileScreen({
                                 onClick={() => void handleDeleteReport(report)}
                               >
                                 <Trash2 className="mr-1 h-3 w-3" />
-                                Delete
+                                {t.deleteButton}
                               </Button>
                               <span className="text-xs text-muted-foreground">
-                                Available for the first 24 hours
+                                {t.availableFirst24h}
                               </span>
                             </>
                           ) : (
                             <span className="text-xs text-muted-foreground">
-                              Edit and delete are available only during the first 24 hours.
+                              {t.editDelete24hOnly}
                             </span>
                           )}
                         </div>
@@ -485,6 +483,7 @@ export function ProfileScreen({
                     {editingReportId === report.id && (
                       <MyReportEditor
                         report={report}
+                        language={user.language}
                         onSave={update => onUpdateReport(report.id, update)}
                         onCancel={() => setEditingReportId(null)}
                       />
@@ -495,7 +494,7 @@ export function ProfileScreen({
               
               {userReports.length === 0 && (
                 <div className="text-center py-8 text-muted-foreground">
-                  <p className="text-sm">No reports yet</p>
+                  <p className="text-sm">{t.noReportsYet}</p>
                   <Button
                     variant="outline"
                     size="sm"

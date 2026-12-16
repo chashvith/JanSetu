@@ -3,20 +3,24 @@ import { MailCheck } from 'lucide-react';
 import { BRAND } from '../brand';
 import { AuthUser, verifyEmail } from '../utils/api';
 import { Button } from './ui/button';
+import { Language, translations } from './translations';
 
 interface EmailVerificationScreenProps {
   token: string;
   onVerified: (user: AuthUser) => void;
   onCancel: () => void;
+  language?: Language;
 }
 
 export function EmailVerificationScreen({
   token,
   onVerified,
   onCancel,
+  language = 'english',
 }: EmailVerificationScreenProps) {
   const [error, setError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const t = translations[language];
 
   const handleVerify = async () => {
     setError('');
@@ -24,7 +28,7 @@ export function EmailVerificationScreen({
     try {
       onVerified(await verifyEmail(token));
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : 'Please request a new link.');
+      setError(requestError instanceof Error ? requestError.message : t.requestNewLink);
     } finally {
       setIsSubmitting(false);
     }
@@ -37,19 +41,19 @@ export function EmailVerificationScreen({
         <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-primary/10 text-primary">
           <MailCheck className="h-6 w-6" />
         </div>
-        <h1 className="text-2xl font-bold text-foreground">Verify your email</h1>
+        <h1 className="text-2xl font-bold text-foreground">{t.verifyEmail}</h1>
         <p className="mt-2 text-sm text-muted-foreground">
-          Confirm this address to activate your JanSetu account. This link expires after 24 hours.
+          {t.verifyEmailDescription}
         </p>
 
         {error && <p className="mt-4 text-sm text-destructive" role="alert">{error}</p>}
 
         <div className="mt-6 space-y-3">
           <Button className="w-full" disabled={isSubmitting} onClick={handleVerify}>
-            {isSubmitting ? 'Verifying...' : 'Confirm email address'}
+            {isSubmitting ? t.verifying : t.confirmEmail}
           </Button>
           <Button variant="link" className="w-full" disabled={isSubmitting} onClick={onCancel}>
-            Return to JanSetu
+            {t.returnToJanSetu}
           </Button>
         </div>
       </section>

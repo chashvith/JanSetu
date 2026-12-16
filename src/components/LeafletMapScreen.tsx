@@ -6,7 +6,7 @@ import { Button } from './ui/button';
 import { Badge } from './ui/badge';
 import { motion } from 'motion/react';
 import { Report, User } from '../App';
-import { translations } from './translations';
+import { translations, translateIssueTag, translateStatus } from './translations';
 import { ImageWithFallback } from './figma/ImageWithFallback';
 import { formatKm } from '../utils/geo';
 
@@ -55,14 +55,7 @@ export function LeafletMapScreen({ reports, user, onReportSelect, onUpvote }: Le
     }
   };
 
-  const getStatusText = (status: Report['status']) => {
-    switch (status) {
-      case 'pending': return t.statusPending;
-      case 'in_progress': return t.statusInProgress;
-      case 'resolved': return t.statusResolved;
-      default: return status;
-    }
-  };
+  const getStatusText = (status: Report['status']) => translateStatus(status, t);
 
   const filteredReports = reports
     .filter(report => report.district === user.district)
@@ -221,7 +214,7 @@ export function LeafletMapScreen({ reports, user, onReportSelect, onUpvote }: Le
               border-radius: 8px;
               font-size: 11px;
             ">
-              ${report.aiTag}
+              ${translateIssueTag(report.type, report.aiTag, t)}
             </span>
           </div>
           
@@ -242,7 +235,7 @@ export function LeafletMapScreen({ reports, user, onReportSelect, onUpvote }: Le
             onmouseover="this.style.backgroundColor='#2563eb'"
             onmouseout="this.style.backgroundColor='#3b82f6'"
           >
-            View Details
+            ${t.viewDetails}
           </button>
         </div>
       `;
@@ -323,7 +316,7 @@ export function LeafletMapScreen({ reports, user, onReportSelect, onUpvote }: Le
 
         {/* District Info */}
         <div className="absolute top-4 left-4 bg-white/90 px-3 py-2 rounded-lg text-sm font-medium shadow-lg z-20">
-          📍 {user.area} • {filteredReports.length} reports
+          📍 {user.area} • {filteredReports.length} {t.reportsCount}
         </div>
       </div>
 
@@ -381,7 +374,7 @@ export function LeafletMapScreen({ reports, user, onReportSelect, onUpvote }: Le
                 </p>
 
                 <Badge variant="secondary" className="text-xs mb-3">
-                  {selectedPin.aiTag}
+                  {translateIssueTag(selectedPin.type, selectedPin.aiTag, t)}
                 </Badge>
 
                 <p className="text-sm mb-4">{selectedPin.description}</p>

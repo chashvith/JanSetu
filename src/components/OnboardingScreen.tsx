@@ -22,7 +22,7 @@ export function OnboardingScreen({ onComplete, currentLanguage, onLanguageChange
 
   const detect = () => {
     if (!('geolocation' in navigator)) {
-      setNotice("Your browser can't share location — pick your area below.");
+      setNotice(t.locationUnavailableNotice);
       setPhase('manual');
       return;
     }
@@ -34,12 +34,12 @@ export function OnboardingScreen({ onComplete, currentLanguage, onLanguageChange
           setDetected({ area: nearestArea(coords), coords });
           setPhase('detected');
         } else {
-          setNotice(`You seem to be outside ${BRAND.city}. Pick an area to explore the app.`);
+          setNotice(t.outsideCityNotice);
           setPhase('manual');
         }
       },
       () => {
-        setNotice("Couldn't get your location. Pick your area instead.");
+        setNotice(t.locationErrorNotice);
         setPhase('manual');
       },
       { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
@@ -59,8 +59,8 @@ export function OnboardingScreen({ onComplete, currentLanguage, onLanguageChange
   if (step === 'language') {
     return (
       <div className={shell}>
-        <Header sub={BRAND.subtitle} />
-        <p className="mt-10 mb-3 text-sm font-semibold text-foreground">{translations.english.selectLanguage}</p>
+        <Header sub={t.brandSubtitle} />
+        <p className="mt-10 mb-3 text-sm font-semibold text-foreground">{t.selectLanguage}</p>
         <div className="space-y-2.5">
           {languageOptions.map((o) => {
             const on = currentLanguage === o.value;
@@ -90,7 +90,7 @@ export function OnboardingScreen({ onComplete, currentLanguage, onLanguageChange
 
   return (
     <div className={shell}>
-      <Header sub={`${BRAND.city} · ${BRAND.tagline}`} />
+      <Header sub={`${t.cityName} · ${t.authTagline}`} />
 
       <AnimatePresence mode="wait">
         <motion.div key={phase} className="mt-10 flex-1" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}>
@@ -124,7 +124,7 @@ export function OnboardingScreen({ onComplete, currentLanguage, onLanguageChange
               <div className="rounded-3xl border border-primary/20 bg-white p-6 shadow-sm">
                 <p className="text-sm text-muted-foreground">{t.locationDetected}</p>
                 <p className="mt-1 text-2xl font-extrabold text-primary">{detected.area.name}</p>
-                <p className="text-xs text-muted-foreground">{detected.area.zone} {BRAND.city}</p>
+                <p className="text-xs text-muted-foreground">{detected.area.zone} {t.cityName}</p>
               </div>
               <button onClick={() => onComplete(detected.area.name, detected.coords, currentLanguage)} className="flex w-full items-center justify-center gap-2 rounded-2xl brand-gradient py-4 font-bold text-white shadow-lg shadow-primary/30">
                 <MapPin className="h-5 w-5" /> {t.useThisLocation}

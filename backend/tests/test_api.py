@@ -1,11 +1,57 @@
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
+from PIL import Image, ImageDraw, ImageFilter
 import pytest
 
-from backend.app import main
+from backend.app import image_embedding, main
 from backend.app.main import app
+from backend.app.photo_quality import is_blurry_image
+
+
+def create_test_png() -> bytes:
+    image = Image.new("RGB", (128, 96), (238, 238, 238))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((8, 8, 48, 48), fill=(20, 40, 200))
+    draw.ellipse((72, 18, 118, 64), fill=(210, 45, 25))
+    draw.line((8, 82, 118, 70), fill=(10, 10, 10), width=5)
+    output = BytesIO()
+    image.save(output, format="PNG")
+    return output.getvalue()
+
+
+def test_blurry_photo_check_distinguishes_sharp_and_blurred_images():
+    sharp_image = create_test_png()
+    with Image.open(BytesIO(sharp_image)) as image:
+        blurred_output = BytesIO()
+        image.filter(ImageFilter.GaussianBlur(radius=8)).save(
+            blurred_output,
+            format="PNG",
+        )
+
+    assert is_blurry_image(sharp_image) is False
+    assert is_blurry_image(blurred_output.getvalue()) is True
+
+
+def test_image_relevance_flags_category_mismatch_and_unrelated_photos(monkeypatch):
+    monkeypatch.setattr(
+        image_embedding,
+        "_photo_prompt_embeddings",
+        {
+            "road": [1.0, 0.0, 0.0],
+            "garbage": [0.0, 1.0, 0.0],
+            "water": [0.0, 1.0, 0.0],
+            "streetlight": [0.0, 1.0, 0.0],
+            "drainage": [0.0, 1.0, 0.0],
+            "unrelated": [0.0, 0.0, 1.0],
+        },
+    )
+
+    assert image_embedding.is_image_relevant([1.0, 0.0, 0.0], "road") is True
+    assert image_embedding.is_image_relevant([0.0, 1.0, 0.0], "road") is False
+    assert image_embedding.is_image_relevant([0.0, 0.0, 1.0], "other") is False
 
 
 def test_database_url_requires_explicit_configuration(monkeypatch):
@@ -295,8 +341,9 @@ def auth_headers(client, sent_emails):
 
 
 def test_media_upload_returns_public_supabase_url(client, auth_headers, monkeypatch):
-    image = b"\x89PNG\r\n\x1a\nimage-content"
+    image = create_test_png()
     storage_requests = []
+    monkeypatch.setattr(main, "compute_image_embedding", lambda content: [1.0, 0.0])
 
     class FakeStorageResponse:
         def raise_for_status(self):
@@ -315,6 +362,7 @@ def test_media_upload_returns_public_supabase_url(client, auth_headers, monkeypa
 
     assert response.status_code == 201
     media_url = response.json()["url"]
+    assert response.json()["imageEmbeddingIndexed"] is True
     assert media_url.startswith(
         "https://project.supabase.co/storage/v1/object/public/report-media/"
     )
@@ -331,14 +379,148 @@ def test_media_upload_returns_public_supabase_url(client, auth_headers, monkeypa
     assert timeout == 15
 
 
+def test_image_duplicate_candidates_match_nearby_open_reports(
+    client, auth_headers, monkeypatch
+):
+    class FakeStorageResponse:
+        def raise_for_status(self):
+            return None
+
+    monkeypatch.setattr(
+        main.httpx,
+        "post",
+        lambda *args, **kwargs: FakeStorageResponse(),
+    )
+    monkeypatch.setattr(main, "compute_image_embedding", lambda content: [1.0, 0.0])
+    monkeypatch.setattr(main, "is_image_relevant", lambda embedding, issue_type: True)
+    monkeypatch.setattr(main, "is_blurry_image", lambda content: False)
+    image = create_test_png()
+    upload_response = client.post(
+        "/api/media",
+        files={"file": ("photo.png", image, "image/png")},
+        headers=auth_headers,
+    )
+    assert upload_response.status_code == 201
+    image_url = upload_response.json()["url"]
+    assert upload_response.json()["imageEmbeddingIndexed"] is True
+
+    report_response = client.post(
+        "/api/reports",
+        headers=auth_headers,
+        json={
+            "title": "Road issue near bus stop",
+            "description": "Broken road beside the bus stop",
+            "imageUrl": image_url,
+            "district": "Bengaluru",
+            "ward": "Indiranagar",
+            "street": "100 Feet Road",
+            "coordinates": {"lat": 12.9784, "lng": 77.6408},
+            "aiTag": "Road Issue",
+            "aiConfidence": 0,
+            "status": "pending",
+            "severity": 5,
+            "type": "road",
+        },
+    )
+    assert report_response.status_code == 201
+    report_id = report_response.json()["id"]
+
+    response = client.post(
+        "/api/reports/image-duplicates",
+        data={"type": "road", "latitude": "12.9784", "longitude": "77.6408"},
+        files={"file": ("new-photo.png", image, "image/png")},
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "candidates": [
+            {
+                "reportId": report_id,
+                "title": "Road issue near bus stop",
+                "imageUrl": image_url,
+                "ward": "Indiranagar",
+                "status": "pending",
+                "distanceMeters": 0,
+                "similarityScore": 100,
+                "matchMethod": "ai_embedding",
+            }
+        ],
+        "aiModelAvailable": True,
+        "aiModelNotice": None,
+        "photoWarnings": [],
+        "photoRelevanceAvailable": True,
+    }
+
+    monkeypatch.setattr(main, "is_image_relevant", lambda embedding, issue_type: False)
+    monkeypatch.setattr(main, "is_blurry_image", lambda content: True)
+    photo_warning_response = client.post(
+        "/api/reports/image-duplicates",
+        data={"type": "road", "latitude": "12.9784", "longitude": "77.6408"},
+        files={"file": ("unrelated.png", image, "image/png")},
+        headers=auth_headers,
+    )
+    assert photo_warning_response.status_code == 200
+    assert photo_warning_response.json()["photoWarnings"] == [
+        "blurry",
+        "possibly_irrelevant",
+    ]
+
+    other_type_response = client.post(
+        "/api/reports/image-duplicates",
+        data={"type": "water", "latitude": "12.9784", "longitude": "77.6408"},
+        files={"file": ("new-photo.png", image, "image/png")},
+        headers=auth_headers,
+    )
+    assert other_type_response.status_code == 200
+    assert other_type_response.json()["candidates"] == []
+
+    distant_response = client.post(
+        "/api/reports/image-duplicates",
+        data={"type": "road", "latitude": "13.00", "longitude": "77.64"},
+        files={"file": ("new-photo.png", image, "image/png")},
+        headers=auth_headers,
+    )
+    assert distant_response.status_code == 200
+    assert distant_response.json()["candidates"] == []
+
+    def unavailable_embedding(_):
+        raise main.ImageEmbeddingUnavailable("Model is unavailable")
+
+    monkeypatch.setattr(main, "compute_image_embedding", unavailable_embedding)
+    fallback_response = client.post(
+        "/api/reports/image-duplicates",
+        data={"type": "road", "latitude": "12.9784", "longitude": "77.6408"},
+        files={"file": ("new-photo.png", image, "image/png")},
+        headers=auth_headers,
+    )
+    assert fallback_response.status_code == 200
+    assert fallback_response.json()["aiModelAvailable"] is False
+    assert fallback_response.json()["photoRelevanceAvailable"] is False
+    assert fallback_response.json()["candidates"][0]["matchMethod"] == "perceptual_hash"
+    assert "perceptual-hash matches" in fallback_response.json()["aiModelNotice"]
+
+    fallback_upload = client.post(
+        "/api/media",
+        files={"file": ("photo.png", image, "image/png")},
+        headers=auth_headers,
+    )
+    assert fallback_upload.status_code == 201
+    assert fallback_upload.json()["imageEmbeddingIndexed"] is False
+    assert "perceptual-hash matching remains available" in fallback_upload.json()[
+        "imageEmbeddingMessage"
+    ]
+
+
 def test_media_upload_requires_supabase_storage_configuration(
     client, auth_headers, monkeypatch
 ):
     monkeypatch.delenv("SUPABASE_SECRET_KEY")
+    monkeypatch.setattr(main, "compute_image_embedding", lambda content: [1.0, 0.0])
 
     response = client.post(
         "/api/media",
-        files={"file": ("photo.png", b"\x89PNG\r\n\x1a\nimage-content", "image/png")},
+        files={"file": ("photo.png", create_test_png(), "image/png")},
         headers=auth_headers,
     )
 
@@ -351,6 +533,7 @@ def test_media_upload_requires_supabase_storage_configuration(
     [
         ("photo.gif", b"GIF89a", "image/gif", 415),
         ("photo.png", b"not a PNG", "image/png", 415),
+        ("photo.png", b"\x89PNG\r\n\x1a\nnot-an-image", "image/png", 415),
         ("photo.png", b"\x89PNG\r\n\x1a\n" + b"x" * (10 * 1024 * 1024), "image/png", 413),
     ],
 )
@@ -722,6 +905,14 @@ def test_user_preferences_are_persisted_per_account(client, sent_emails):
     assert client.get(
         "/api/auth/preferences", headers=alice_headers
     ).json() == preferences
+
+    malayalam_preferences = {**preferences, "language": "malayalam"}
+    saved_malayalam = client.post(
+        "/api/auth/preferences", json=malayalam_preferences, headers=alice_headers
+    )
+    assert saved_malayalam.status_code == 200
+    assert saved_malayalam.json()["language"] == "malayalam"
+
     assert client.get(
         "/api/auth/preferences", headers=bob_headers
     ).json() is None

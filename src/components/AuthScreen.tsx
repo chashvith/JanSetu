@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowRight, ShieldCheck } from 'lucide-react';
+import { ArrowRight, Languages, ShieldCheck } from 'lucide-react';
 import { BRAND } from '../brand';
 import {
   AuthUser,
@@ -9,12 +9,15 @@ import {
 } from '../utils/api';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
+import { Language, languageOptions, translations } from './translations';
 
 interface AuthScreenProps {
   onAuthenticated: (user: AuthUser) => void;
+  language: Language;
+  onLanguageChange?: (language: Language) => void;
 }
 
-export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
+export function AuthScreen({ onAuthenticated, language, onLanguageChange }: AuthScreenProps) {
   const [mode, setMode] = useState<'register' | 'login'>('register');
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
@@ -23,6 +26,8 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
   const [notice, setNotice] = useState('');
   const [canResendVerification, setCanResendVerification] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const t = translations[language];
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -45,7 +50,7 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
         onAuthenticated(await loginUser({ email, password }));
       }
     } catch (requestError) {
-      const message = requestError instanceof Error ? requestError.message : 'Please try again.';
+      const message = requestError instanceof Error ? requestError.message : t.pleaseTryAgain;
       setError(message);
       const lowerMessage = message.toLowerCase();
       setCanResendVerification(
@@ -65,7 +70,7 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
       const result = await resendVerificationEmail(email);
       setNotice(result.message);
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : 'Please try again.');
+      setError(requestError instanceof Error ? requestError.message : t.pleaseTryAgain);
     } finally {
       setIsSubmitting(false);
     }
@@ -76,12 +81,31 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
   return (
     <main className="flex min-h-screen items-center justify-center bg-background px-5 py-10">
       <section className="w-full max-w-md rounded-3xl border bg-white p-6 shadow-sm sm:p-8">
-        <div className="mb-7 flex items-center gap-3">
-          <img src={BRAND.logo} alt="" className="h-12 w-12 rounded-2xl" />
-          <div>
-            <h1 className="text-xl font-extrabold text-primary">{BRAND.name}</h1>
-            <p className="text-sm text-muted-foreground">Your city. Your voice.</p>
+        <div className="mb-7 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <img src={BRAND.logo} alt="" className="h-12 w-12 rounded-2xl" />
+            <div>
+              <h1 className="text-xl font-extrabold text-primary">{BRAND.name}</h1>
+              <p className="text-sm text-muted-foreground">{t.authTagline}</p>
+            </div>
           </div>
+          {onLanguageChange && (
+            <label className="flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium text-muted-foreground">
+              <Languages className="h-3.5 w-3.5" aria-hidden="true" />
+              <select
+                aria-label={t.language}
+                value={language}
+                onChange={event => onLanguageChange(event.target.value as Language)}
+                className="bg-transparent text-foreground outline-none"
+              >
+                {languageOptions.map(option => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
         </div>
 
         <div className="mb-6">
@@ -89,17 +113,17 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
             <ShieldCheck className="h-5 w-5" />
           </div>
           <h2 className="text-2xl font-bold text-foreground">
-            {isRegistering ? 'Create your account' : 'Welcome back'}
+            {isRegistering ? t.createAccountHeading : t.welcomeBack}
           </h2>
           <p className="mt-1 text-sm text-muted-foreground">
-            Sign in to attach your votes and comments to your account.
+            {t.signInPrompt}
           </p>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
           {isRegistering && (
             <label className="block space-y-1.5 text-sm font-medium">
-              Name
+              {t.nameLabel}
               <Input
                 autoComplete="name"
                 maxLength={80}
@@ -110,7 +134,7 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
             </label>
           )}
           <label className="block space-y-1.5 text-sm font-medium">
-            Email
+            {t.emailLabel}
             <Input
               type="email"
               autoComplete="email"
@@ -121,7 +145,7 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
             />
           </label>
           <label className="block space-y-1.5 text-sm font-medium">
-            Password
+            {t.passwordLabel}
             <Input
               type="password"
               autoComplete={isRegistering ? 'new-password' : 'current-password'}
@@ -133,7 +157,7 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
             />
             {isRegistering && (
               <span className="block text-xs font-normal text-muted-foreground">
-                Use at least 8 characters.
+                {t.passwordHint}
               </span>
             )}
           </label>
@@ -142,7 +166,7 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
           {notice && <p className="text-sm text-emerald-700" role="status">{notice}</p>}
 
           <Button type="submit" className="w-full" disabled={isSubmitting}>
-            {isSubmitting ? 'Please wait...' : isRegistering ? 'Create account' : 'Sign in'}
+            {isSubmitting ? t.pleaseWait : isRegistering ? t.createAccount : t.signIn}
             {!isSubmitting && <ArrowRight className="h-4 w-4" />}
           </Button>
           {canResendVerification && (
@@ -153,13 +177,13 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
               disabled={isSubmitting || !email.trim()}
               onClick={handleResendVerification}
             >
-              Resend verification email
+              {t.resendVerificationEmail}
             </Button>
           )}
         </form>
 
         <p className="mt-5 text-center text-sm text-muted-foreground">
-          {isRegistering ? 'Already have an account?' : 'New to JanSetu?'}{' '}
+          {isRegistering ? t.alreadyHaveAccount : t.newToJanSetu}{' '}
           <button
             type="button"
             className="font-semibold text-primary underline-offset-4 hover:underline"
@@ -169,7 +193,7 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
               setMode(isRegistering ? 'login' : 'register');
             }}
           >
-            {isRegistering ? 'Sign in' : 'Create an account'}
+            {isRegistering ? t.signIn : t.createAccountHeading}
           </button>
         </p>
       </section>

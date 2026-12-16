@@ -77,6 +77,31 @@ export interface StaffMember {
   department: 'GBA' | 'BSWML' | 'BESCOM' | 'BWSSB' | 'SWD';
 }
 
+export interface ImageDuplicateCandidate {
+  reportId: string;
+  title: string;
+  imageUrl: string;
+  ward: string;
+  status: Report['status'];
+  distanceMeters: number;
+  similarityScore: number;
+  matchMethod: 'ai_embedding' | 'perceptual_hash';
+}
+
+export interface ImageDuplicateCheckResult {
+  candidates: ImageDuplicateCandidate[];
+  aiModelAvailable: boolean;
+  aiModelNotice: string | null;
+  photoWarnings: Array<'blurry' | 'possibly_irrelevant'>;
+  photoRelevanceAvailable: boolean;
+}
+
+export interface ReportMediaUploadResult {
+  url: string;
+  imageEmbeddingIndexed: boolean;
+  imageEmbeddingMessage: string | null;
+}
+
 export interface ReportUpdateInput {
   title: string;
   description: string;
@@ -306,7 +331,7 @@ export async function deleteMyReport(reportId: string): Promise<void> {
   });
 }
 
-export async function uploadReportMedia(file: File): Promise<string> {
+export async function uploadReportMedia(file: File): Promise<ReportMediaUploadResult> {
   const formData = new FormData();
   formData.append('file', file);
   const token = localStorage.getItem(SESSION_TOKEN_KEY);
@@ -321,8 +346,34 @@ export async function uploadReportMedia(file: File): Promise<string> {
     throw new Error(detail);
   }
 
-  const result = await response.json() as { url: string };
-  return result.url;
+  return response.json() as Promise<ReportMediaUploadResult>;
+}
+
+export async function findImageDuplicateCandidates(
+  file: File,
+  issueType: string,
+  coordinates: { lat: number; lng: number },
+  signal?: AbortSignal,
+): Promise<ImageDuplicateCheckResult> {
+  const formData = new FormData();
+  formData.append('file', file);
+  formData.append('type', issueType);
+  formData.append('latitude', String(coordinates.lat));
+  formData.append('longitude', String(coordinates.lng));
+
+  const token = localStorage.getItem(SESSION_TOKEN_KEY);
+  const response = await fetch(apiUrl('/reports/image-duplicates'), {
+    method: 'POST',
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    body: formData,
+    signal,
+  });
+  if (!response.ok) {
+    const detail = await getErrorMessage(response, 'Image matching failed');
+    throw new Error(detail);
+  }
+
+  return response.json() as Promise<ImageDuplicateCheckResult>;
 }
 
 export async function toggleReportUpvote(reportId: string): Promise<Report> {
@@ -380,6 +431,21 @@ export async function updateAdminReportStatus(
     {
       method: 'PATCH',
       body: JSON.stringify({ status, note }),
+    },
+  );
+  return deserializeReport(updated);
+}
+
+export async function updateAdminReportTriage(
+  reportId: string,
+  severity: number,
+  urgency: 'high' | 'medium' | 'low',
+): Promise<Report> {
+  const updated = await request<ApiReport>(
+    `/admin/reports/${encodeURIComponent(reportId)}/triage`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ severity, urgency }),
     },
   );
   return deserializeReport(updated);
